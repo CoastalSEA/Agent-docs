@@ -1,9 +1,9 @@
 r"""Shared functions of the library-metadata scripts: the helper, text matching, PDF text, and the record lookups
 (arXiv, CrossRef, DataCite, OpenAlex).
 
-Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }231126$
+Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }281126$
 
-Inputs:  none of its own; imported by lookup.py, apply.py, add.py and ocr_pdf.py.
+Inputs:  none of its own; imported by lookup.py, apply.py, add.py, attach.py, import_pdfs.py and ocr_pdf.py.
 Outputs: functions only. Network calls use the standard library (urllib) with a generic User-Agent and no e-mail
          address. OpenAlex: the key in the environment variable OPENALEX_API_KEY is sent as an Authorization header
          when set (never as a URL parameter); no mailto. CrossRef, DataCite and arXiv: no key.
@@ -13,13 +13,18 @@ Method:  record_for_doi looks a DOI up widely, in this order: arXiv (for a 10.48
          norm_doi gives the form used to compare DOIs (no https://doi.org/ or doi: prefix, lower case); it is never
          written to the library.
 PDF text: pymupdf when importable, else pypdf; an OCR text file (from ocr_pdf.py) is added when the text layer is short.
+PDF sources: fetch_pdf takes url:<address>, file:<path> or oa (the open-access PDF address OpenAlex gives for the
+         DOI). A downloaded PDF that is not used is kept in <root>/sources/library-pending/ with its reason in
+         pending.csv there; a local file is only read and copied.
 Version: see VERSION; `--version` prints it (the module is otherwise not run by hand).
 """
+import csv
 import difflib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import unicodedata
@@ -29,8 +34,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.1"
-USER_AGENT = "library-metadata/1.1"
+VERSION = "1.2"
+USER_AGENT = "library-metadata/1.2"
+PENDING = Path("sources") / "library-pending"   # under the project root: downloads not added, with pending.csv
 SHORT_TEXT = 500            # characters of text below which a PDF counts as having no text layer
 TITLE_COVER = 0.7           # share of title words (four letters or more) that must be on the first pages
 RECORD_SIMILARITY = 0.85    # title similarity for accepting a record against a recorded title
@@ -76,6 +82,27 @@ def doi_text(doi):
 def norm_doi(doi):
     """The form used to compare two DOIs (DOIs are not case sensitive). Never written to the library."""
     return doi_text(doi).lower()
+
+
+DOI_IN_TEXT = re.compile(r"10\.\d{4,9}/\S+")
+
+
+def find_dois(text):
+    """DOIs printed in a text, in order of first appearance, without trailing punctuation or an unmatched bracket."""
+    pairs = {")": "(", "]": "[", "}": "{"}
+    out, seen = [], set()
+    for m in DOI_IN_TEXT.finditer(text or ""):
+        d = m.group(0)
+        while d:
+            last = d[-1]
+            if last in ".,;:'\"" or (last in pairs and d.count(last) > d.count(pairs[last])):
+                d = d[:-1]
+            else:
+                break
+        if len(d) > 8 and norm_doi(d) not in seen:
+            seen.add(norm_doi(d))
+            out.append(d)
+    return out
 
 
 def arxiv_id_from_doi(doi):
@@ -142,8 +169,82 @@ def pdf_text(path, pages=4, ocr_file=None):
     return text
 
 
+def pdf_title(path):
+    """The title in the PDF's own metadata, or an empty string."""
+    try:
+        if importlib.util.find_spec("pymupdf"):
+            import pymupdf
+            d = pymupdf.open(path)
+            try:
+                return clean(d.metadata.get("title") or "")
+            finally:
+                d.close()
+        if importlib.util.find_spec("pypdf"):
+            from pypdf import PdfReader
+            meta = PdfReader(str(path)).metadata
+            return clean((meta.title if meta else "") or "")
+    except Exception:       # a damaged or encrypted PDF has no usable title; the caller reports it as not found
+        return ""
+    return ""
+
+
 def has_text_layer(text):
     return len(norm(text)) >= SHORT_TEXT
+
+
+def ocr_file_for(pdf, ocr_dir):
+    """The OCR text file ocr_pdf.py --pdfs writes for a PDF (<ocr_dir>/<PDF stem>.txt), or None."""
+    if not ocr_dir:
+        return None
+    f = Path(ocr_dir) / (Path(pdf).stem + ".txt")
+    return f if f.is_file() else None
+
+
+def fetch_pdf(src, dest, doi=""):
+    """(path or None, origin or reason, downloaded) for a PDF source url:<address>, file:<path> or oa."""
+    src = (src or "").strip()
+    if src.lower() == "oa":
+        if not doi:
+            return None, "oa needs a DOI", False
+        url = oa_pdf_url(doi)
+        if not url:
+            return None, "no open-access PDF address in OpenAlex", False
+        src = "url:" + url
+    if src.startswith("url:"):
+        try:
+            status, body = http_get(src[4:], timeout=180)
+        except (OSError, ValueError) as e:
+            return None, f"download failed ({e})", False
+        if status != 200 or not body.startswith(b"%PDF"):
+            return None, f"download failed ({status}{', not a PDF' if status == 200 else ''})", False
+        dest.write_bytes(body)
+        return dest, f"open-access address {src[4:]}", True
+    if src.startswith("file:"):
+        p = Path(src[5:])
+        if not p.is_file():
+            return None, f"file not found: {p}", False
+        shutil.copyfile(p, dest)
+        return dest, "local file (read only, copied)", False
+    return None, f"unknown PDF source {src!r} (use url:, file: or oa)", False
+
+
+def keep_pending(root, pdf, reason, doi=""):
+    """Move a downloaded PDF that was not used to <root>/sources/library-pending/ and log the reason there."""
+    d = Path(root) / PENDING
+    d.mkdir(parents=True, exist_ok=True)
+    dest, n = d / Path(pdf).name, 1
+    while dest.exists():
+        n += 1
+        dest = d / f"{Path(pdf).stem}-{n}.pdf"
+    shutil.move(str(pdf), dest)
+    f = d / "pending.csv"
+    new = not f.exists()
+    with open(f, "a", newline="", encoding="utf-8-sig" if new else "utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["time", "file", "doi", "reason"])
+        w.writerow([time.strftime("%d%m%y %H:%M:%S"), dest.name, doi, reason])
+    return dest
 
 
 # ---------- network ----------
@@ -189,6 +290,17 @@ def openalex_work(doi):
     if status == 429:
         raise RuntimeError("OpenAlex rate limit (429)")
     return json.loads(body) if status == 200 else None
+
+
+def oa_pdf_url(doi):
+    """The open-access PDF address OpenAlex gives for a DOI (best location first), or None."""
+    w = openalex_work(doi)
+    if not w:
+        return None
+    for loc in [w.get("best_oa_location")] + list(w.get("locations") or []):
+        if loc and loc.get("pdf_url"):
+            return loc["pdf_url"]
+    return None
 
 
 def openalex(query, year0, year1):

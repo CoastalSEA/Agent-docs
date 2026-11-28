@@ -2,6 +2,27 @@
 
 Each release is an annotated git tag. A beta has a tag only, with no GitHub release page.
 
+## Unreleased
+
+### New
+
+- **Project library as a PDF store.** `endnote_lib.py attach` links a PDF to an existing active entry. `add.py` attaches the PDF when the paper is held without one, and takes `pdf=oa` (the open-access PDF address OpenAlex gives for the DOI). The new `attach.py` attaches PDFs by entry id. The new `import_pdfs.py` identifies a folder of given PDFs, by the DOI printed on them or by a title search, and writes the list for `add.py`. `ocr_pdf.py --pdfs` reads scans that are not yet in the library. A download that fails its check is kept in `sources/library-pending/` with its reason.
+
+### Changed
+
+- `add.py`, `attach.py` and `endnote_lib.write_batch` check every row first, then write the whole batch in one transaction with one backup. One bad row refuses the batch.
+- Backups of a project library: after a write that passes `check`, the 5 most recent and the latest baseline are kept (`--baseline` marks the first write of a task), and older dated backups are removed. **The first write after upgrading removes the older dated backups of each project library.** Other folders in `library-backups/` are left alone.
+- The term list advice is now EndNote's Update List, with the help page cited; Recover Library made a copy without term lists. The message for a disagreement between the two library files no longer names an EndNote command.
+- When the library is open in EndNote, the `library-metadata` skill asks the user to close it and checks once more, instead of stopping.
+
+### Script versions
+
+`endnote_lib` 1.2, `add` 1.2, `libmeta` 1.2, `ocr_pdf` 1.1, `attach` 1.0, `import_pdfs` 1.0.
+
+### Upgrading
+
+Add `attach` to the `endnote_lib.py` command list in your `machine.md` (see `claude-md/user-files/machine.example.md`), then run `python deploy.py doctor`.
+
 ## v1.0.0-beta.2
 
 Beta version tested on Windows and Linux.

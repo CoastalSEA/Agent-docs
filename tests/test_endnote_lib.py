@@ -226,6 +226,104 @@ class CommandLine(Base):
         r = self.cli("info", "--lib", "sources/references/None.enl")
         self.assertEqual(r.returncode, 2)
 
+    def test_attach_from_a_json_file(self):
+        pdf = Path(self.tmp.name) / "d.pdf"
+        fx.make_pdf(pdf, ["Lapse rates without a file"])
+        j = Path(self.tmp.name) / "a.json"
+        j.write_text(json.dumps({"3": str(pdf)}), encoding="utf-8")
+        r = self.cli("attach", "--lib", str(self.enl), "--json", str(j), "--baseline")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("PDFs attached: 1", r.stdout)
+        self.assertTrue(any((p / el.BASELINE).is_file() for p in el.backup_root(self.lib).iterdir()))
+
+
+class Batches(Base):
+    def pdf(self, name, lines=("x",)):
+        p = Path(self.tmp.name) / name
+        fx.make_pdf(p, list(lines))
+        return p
+
+    def test_a_batch_is_one_transaction_with_one_backup(self):
+        out = el.write_batch(self.lib, self.root, adds=[{"fields": {"title": "One", "reference_type": 0}},
+                                                        {"fields": {"title": "Two"}, "pdf": self.pdf("two.pdf"),
+                                                         "source": "row source"}],
+                             attaches={3: self.pdf("three.pdf")}, log_dir=self.root / "logs", source="batch")
+        self.assertEqual(out["added"], [5, 6])
+        self.assertEqual(len(list(el.backup_root(self.lib).iterdir())), 1)
+        refs = {r["id"]: r for r in el.read_refs(self.lib)}
+        self.assertEqual(len(refs[6]["files"]), 1)
+        self.assertEqual(len(refs[3]["files"]), 1)
+        for p in (self.enl, self.sdb):
+            self.assertEqual(rows(p, "select file_pos from file_res where refs_id=3"), [(0,)])
+            self.assertEqual(rows(p, "select rec_stamp from ref_props where refs_id=3")[0][0], 13)
+        q = "select refs_id, file_path, file_pos from file_res order by refs_id, file_pos"
+        self.assertEqual(rows(self.enl, q), rows(self.sdb, q))
+        with open(self.root / "logs" / "changes.csv", encoding="utf-8-sig") as fh:
+            log = list(csv.DictReader(fh))
+        self.assertEqual([r["source"] for r in log if r["field"] == "pdf"], ["row source", "batch"])
+        self.assertEqual(el.check(self.lib), "ok")
+
+    def test_attach_to_an_entry_with_a_pdf_uses_the_next_position(self):
+        el.attach_pdfs(self.lib, self.root, {1: self.pdf("second.pdf")})
+        self.assertEqual(rows(self.enl, "select file_pos from file_res where refs_id=1 order by file_pos"), [(0,), (1,)])
+        self.assertEqual(el.read_refs(self.lib)[0]["files"][0], "1111111111/Alpha2001_heat-transport.pdf")
+
+    def test_one_bad_row_refuses_the_whole_batch(self):
+        digests = (el._digest(self.enl), el._digest(self.sdb))
+        folders = sorted(p.name for p in (self.data / "PDF").iterdir())
+        for bad, msg in (({4: self.pdf("t.pdf")}, "in the trash"), ({99: self.pdf("u.pdf")}, "no entry 99"),
+                         ({3: Path(self.tmp.name) / "missing.pdf"}, "no PDF")):
+            with self.assertRaisesRegex(el.LibraryError, msg):
+                el.write_batch(self.lib, self.root, adds=[{"fields": {"title": "Good"}, "pdf": self.pdf("g.pdf")}],
+                               attaches={**bad})
+        self.assertEqual((el._digest(self.enl), el._digest(self.sdb)), digests)
+        self.assertEqual(sorted(p.name for p in (self.data / "PDF").iterdir()), folders)
+        self.assertFalse(el.backup_root(self.lib).exists())
+
+    def test_a_failure_in_the_second_add_rolls_back_the_first(self):
+        c = sqlite3.connect(self.sdb)
+        c.execute("CREATE TRIGGER fail BEFORE INSERT ON refs WHEN new.title = 'FAIL' BEGIN SELECT RAISE(ABORT, 'x'); END")
+        c.commit()
+        c.close()
+        folders = sorted(p.name for p in (self.data / "PDF").iterdir())
+        with self.assertRaisesRegex(el.LibraryError, "rolled back"):
+            el.write_batch(self.lib, self.root, adds=[{"fields": {"title": "Fine"}, "pdf": self.pdf("f.pdf")},
+                                                      {"fields": {"title": "FAIL"}}])
+        self.assertEqual(rows(self.enl, "select count(*) from refs")[0][0], 4)
+        self.assertEqual(sorted(p.name for p in (self.data / "PDF").iterdir()), folders)
+
+    def test_prune_keeps_the_five_most_recent_and_the_latest_baseline(self):
+        b = el.backup_root(self.lib)
+        for day in range(1, 8):
+            f = b / f"0{day}0126-100000"
+            f.mkdir(parents=True)
+            shutil.copy2(self.enl, f / self.enl.name)
+        (b / "010126-100000" / el.BASELINE).write_text("x", encoding="utf-8")
+        (b / "pre-merge").mkdir()
+        shutil.copy2(self.enl, b / "pre-merge" / self.enl.name)
+        (b / "080126-100000").mkdir()                       # dated, but holds no library file: not a backup of it
+        el.update_refs(self.lib, self.root, {1: {"title": "First"}}, log_dir=self.root / "logs")
+        names = sorted(p.name for p in b.iterdir())
+        self.assertNotIn("020126-100000", names)
+        self.assertNotIn("030126-100000", names)
+        self.assertIn("010126-100000", names)              # the latest baseline
+        self.assertIn("pre-merge", names)
+        self.assertIn("080126-100000", names)
+        self.assertEqual(len([n for n in names if el.STAMP.match(n)]), 7)   # 5 recent, the baseline, the empty one
+        el.update_refs(self.lib, self.root, {1: {"title": "Second"}}, baseline=True)
+        names = sorted(p.name for p in b.iterdir())
+        self.assertNotIn("010126-100000", names)           # an older baseline goes once a newer one exists
+        self.assertNotIn("040126-100000", names)
+        self.assertEqual(len([n for n in names if el.STAMP.match(n) and n != "080126-100000"]), 5)
+        with open(self.root / "logs" / "changes.csv", encoding="utf-8-sig") as fh:
+            self.assertIn("020126-100000 030126-100000", [r["before"] for r in csv.DictReader(fh) if r["action"] == "prune"])
+        self.assertEqual(el.check(self.lib), "ok")
+
+    def test_the_messages_no_longer_advise_recover_library(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("run Library, Recover Library", text)
+        self.assertIn("Update List", text)
+
 
 if __name__ == "__main__":
     unittest.main()

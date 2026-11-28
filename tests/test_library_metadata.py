@@ -32,6 +32,7 @@ def load(name):
 
 
 apply_mod, add_mod, lookup_mod = load("apply"), load("add"), load("lookup")
+attach_mod, import_mod = load("attach"), load("import_pdfs")
 HAVE_PDF = bool(importlib.util.find_spec("pypdf") or importlib.util.find_spec("pymupdf"))
 FILLER = ["The quick brown fox jumps over the lazy dog near the river bank today."] * 12
 SICI = "10.1175/1520-0442(1993)006<0886:ETBOAA>2.0.CO;2"
@@ -54,11 +55,11 @@ TYPES = {"journal-article": 0, "book-chapter": 7, "_evidence": "entries 1 and 2"
 
 
 @contextlib.contextmanager
-def offline(crossref=None, datacite=None, openalex_work=None, arxiv=None, openalex=None, pdf_text=None):
+def offline(crossref=None, datacite=None, openalex_work=None, arxiv=None, openalex=None, pdf_text=None, http_get=None):
     """Replace every service with recorded responses ({doi or id: record}); block the network."""
     def blocked(*a, **k):
         raise AssertionError(f"network call in a test: {a}")
-    patches = [mock.patch.object(lm, "http_get", blocked),
+    patches = [mock.patch.object(lm, "http_get", http_get or blocked),
                mock.patch.object(lm, "crossref", lambda d: (crossref or {}).get(lm.norm_doi(d))),
                mock.patch.object(lm, "datacite", lambda d: (datacite or {}).get(lm.norm_doi(d))),
                mock.patch.object(lm, "openalex_work", lambda d: (openalex_work or {}).get(lm.norm_doi(d))),
@@ -114,6 +115,20 @@ class Matching(unittest.TestCase):
             f, searched = lm.record_for_doi("10.1/none")
         self.assertIsNone(f)
         self.assertEqual(searched, ["CrossRef by DOI", "DataCite by DOI", "OpenAlex by DOI"])
+
+    def test_find_dois_in_text(self):
+        text = (f"Cite as doi:10.9999/new.1. See (https://doi.org/10.1000/abc(12)3) and {SICI}, "
+                "also 10.9999/NEW.1; and 10.5281/zenodo.123]")
+        self.assertEqual(lm.find_dois(text), ["10.9999/new.1", "10.1000/abc(12)3", SICI, "10.5281/zenodo.123"])
+        self.assertEqual(lm.find_dois("no identifier here"), [])
+
+    def test_title_queries_try_single_lines_before_pairs(self):
+        text = "1\nThis is the author-accepted manuscript\nFutures literacy through narrative\nAnn Alpha and Carl Beta\n"
+        q = import_mod.queries_for(Path("no-such.pdf"), text)
+        self.assertEqual(q[:3], ["This is the author-accepted manuscript", "Futures literacy through narrative",
+                                 "Ann Alpha and Carl Beta"])
+        self.assertIn("This is the author-accepted manuscript Futures literacy through narrative", q)
+        self.assertLessEqual(len(q), import_mod.MAX_QUERIES)
 
     def test_entry_type_and_type_check(self):
         self.assertEqual(lm.entry_type("book-chapter", TYPES), 7)
@@ -263,6 +278,41 @@ class Add(Base):
         self.assertTrue(refs[5]["files"][0].endswith("/Omega2015_a-new-paper-on-tidal-flats.pdf"))
         self.assertTrue(good.is_file())
 
+    @unittest.skipUnless(HAVE_PDF, "needs pypdf or pymupdf")
+    def test_a_held_entry_without_a_pdf_gets_it_attached_in_one_batch(self):
+        good = Path(self.tmp.name) / "delta.pdf"
+        fx.make_pdf(good, ["Lapse rates without a file", "Eve Delta"] + FILLER)
+        new = Path(self.tmp.name) / "omega.pdf"
+        fx.make_pdf(new, ["A new paper on tidal flats", "Pat Omega"] + FILLER)
+        code, log = self.add([{"doi": "10.1234/test.3", "pdf": f"file:{good}"},
+                              {"doi": "10.1234/test.1", "pdf": f"file:{good}"},
+                              {"doi": "10.9999/new.1", "pdf": f"file:{new}"},
+                              {"doi": "https://doi.org/10.9999/NEW.1"}],
+                             crossref={"10.9999/new.1": ARTICLE})
+        self.assertEqual(code, 0)
+        self.assertIn("PDF attached to entry 3", log[0]["check_or_reason"])
+        self.assertIn("entry 1 (active, with a PDF): not added", log[1]["check_or_reason"])
+        self.assertEqual(log[2]["new_id"], "5")
+        self.assertIn("already in this list (row 4)", log[3]["check_or_reason"])
+        refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
+        self.assertEqual(len(refs[3]["files"]), 1)
+        self.assertEqual(len(list(self.el.backup_root(self.lib).iterdir())), 1)
+
+    @unittest.skipUnless(HAVE_PDF, "needs pypdf or pymupdf")
+    def test_an_open_access_download_that_fails_the_check_is_kept_as_pending(self):
+        wrong = Path(self.tmp.name) / "wrong.pdf"
+        fx.make_pdf(wrong, ["Something else entirely", "Zed Other"] + FILLER)
+        work = {"doi": "https://doi.org/10.9999/new.1", "best_oa_location": {"pdf_url": "https://example.org/x.pdf"}}
+        code, log = self.add([{"doi": "10.9999/new.1", "pdf": "oa"}], crossref={"10.9999/new.1": ARTICLE},
+                             openalex_work={"10.9999/new.1": work}, http_get=lambda url, **k: (200, wrong.read_bytes()))
+        self.assertIn("PDF does not match the record", log[0]["check_or_reason"])
+        self.assertIn("kept in sources/library-pending/", log[0]["pdf_source"])
+        pending = self.root / "sources" / "library-pending"
+        self.assertEqual(len(list(pending.glob("*.pdf"))), 1)
+        with open(pending / "pending.csv", encoding="utf-8-sig") as fh:
+            self.assertEqual(list(csv.DictReader(fh))[0]["doi"], "10.9999/new.1")
+        self.assertEqual(len(self.el.read_refs(self.lib)), 3)
+
     def test_a_locked_library_is_refused(self):
         import sqlite3
         holder = sqlite3.connect(str(self.lib), timeout=1)
@@ -277,6 +327,75 @@ class Add(Base):
             holder.rollback()
             holder.close()
         self.assertEqual(code, 1)
+
+
+@unittest.skipUnless(HAVE_PDF, "needs pypdf or pymupdf")
+class Attach(Base):
+    def run_attach(self, rows):
+        f = Path(self.tmp.name) / "attach.csv"
+        with open(f, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=["id", "pdf", "linked"])
+            w.writeheader()
+            w.writerows(rows)
+        with offline():
+            code = attach_mod.main(["--root", str(self.root), "--lib", str(self.lib), "--list", str(f), "--log", "logs"])
+        with open(self.root / "logs" / "attached.csv", encoding="utf-8-sig") as fh:
+            return code, list(csv.DictReader(fh))
+
+    def test_attach_checks_the_pdf_against_the_entry(self):
+        good = Path(self.tmp.name) / "delta.pdf"
+        fx.make_pdf(good, ["Lapse rates without a file", "Eve Delta"] + FILLER)
+        bad = Path(self.tmp.name) / "other.pdf"
+        fx.make_pdf(bad, ["Unrelated work", "Someone Else"] + FILLER)
+        code, log = self.run_attach([{"id": "3", "pdf": f"file:{bad}"}, {"id": "3", "pdf": f"file:{good}"},
+                                     {"id": "1", "pdf": f"file:{good}"}, {"id": "4", "pdf": f"file:{good}"},
+                                     {"id": "99", "pdf": f"file:{good}"}])
+        self.assertEqual(code, 0)
+        reasons = [r["check_or_reason"] for r in log]
+        self.assertIn("PDF does not match the record", reasons[0])
+        self.assertTrue(reasons[1].startswith("attached"))
+        self.assertIn("already has a linked PDF", reasons[2])
+        self.assertIn("in the trash", reasons[3])
+        self.assertIn("no such entry", reasons[4])
+        refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
+        self.assertEqual(len(refs[3]["files"]), 1)
+        self.assertTrue(bad.is_file() and good.is_file())
+        self.assertEqual(self.el.check(self.lib), "ok")
+
+
+@unittest.skipUnless(HAVE_PDF, "needs pypdf or pymupdf")
+class ImportPdfs(Base):
+    def test_a_folder_of_pdfs_is_identified_or_reported(self):
+        folder = Path(self.tmp.name) / "given"
+        fx.make_pdf(folder / "a.pdf", ["A new paper on tidal flats", "Pat Omega", "doi:10.9999/new.1"] + FILLER)
+        fx.make_pdf(folder / "b.pdf", ["A short page", "Ann Alpha"])
+        shutil_src = self.root / "sources" / "references" / "Test Library.Data" / "PDF" / "1111111111" / "Alpha2001_heat-transport.pdf"
+        (folder / "c.pdf").write_bytes(shutil_src.read_bytes())
+        fx.make_pdf(folder / "d.pdf", None)
+        fx.make_pdf(folder / "e.pdf", ["A zenodo paper on dunes", "Ray Sigma"] + FILLER)
+        cand = [{"doi": "https://doi.org/10.5281/zenodo.123", "title": "A zenodo paper on dunes"}]
+        out = Path(self.tmp.name) / "imp"
+        with offline(crossref={"10.9999/new.1": ARTICLE}, datacite={"10.5281/zenodo.123": DATACITE}, openalex=cand):
+            code = import_mod.main(["--root", str(self.root), "--lib", str(self.lib), "--folder", str(folder),
+                                    "--out", str(out)])
+        self.assertEqual(code, 0)
+        with open(out / "import_list.csv", encoding="utf-8-sig") as fh:
+            listed = {r["record"]: r for r in csv.DictReader(fh)}
+        with open(out / "unresolved.csv", encoding="utf-8-sig") as fh:
+            unresolved = {r["file"]: r["reason"] for r in csv.DictReader(fh)}
+        self.assertEqual(set(listed), {"a.pdf", "e.pdf"})
+        self.assertEqual(listed["a.pdf"]["doi"], "10.9999/new.1")
+        self.assertIn("printed on the PDF", listed["a.pdf"]["found_by"])
+        self.assertIn("OpenAlex title search; record from DataCite", listed["e.pdf"]["found_by"])
+        self.assertIn("searched: CrossRef by DOI", listed["a.pdf"]["found_by"])
+        self.assertTrue(listed["a.pdf"]["pdf"].startswith("file:"))
+        self.assertIn("no text layer", unresolved["b.pdf"])
+        self.assertIn("already linked to entry 1", unresolved["c.pdf"])
+        self.assertIn("already linked to entry 2", unresolved["d.pdf"])   # the same blank page as entry 2
+        self.assertEqual(len(self.el.read_refs(self.lib)), 3)
+        code, log = self.add([{k: v for k, v in listed["a.pdf"].items() if k != "found_by"}],
+                             crossref={"10.9999/new.1": ARTICLE})
+        self.assertEqual(log[0]["new_id"], "5")
 
 
 class Lookup(Base):

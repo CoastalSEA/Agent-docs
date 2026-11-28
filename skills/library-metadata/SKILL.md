@@ -1,22 +1,22 @@
 ---
 name: library-metadata
-description: Maintain the project EndNote library under sources/references (find verified metadata for entries from their PDFs, add papers by DOI with or without a PDF, append keywords), writing only through endnote_lib.py. Not for an independent or personal library.
+description: Maintain the project EndNote library under sources/references as the project's PDF store (verified metadata from PDFs, add papers by DOI or from a folder of PDFs, download or attach PDFs, append keywords), writing only through endnote_lib.py. Not for an independent or personal library.
 ---
 
 # Library metadata
 
-This skill maintains the project library named in the "Project library" block of the project `CLAUDE.md`. The project root is the folder the skill was invoked from. It corrects entries, adds papers and appends keywords, and writes only through the shared helper `endnote_lib.py` (command form in `machine.md`). The helper refuses any library outside `sources/references/` of the project and any protected path; an independent library (a personal one, for example) is read only, through `mcp__endnote__*`. The scripts of this skill are in `<claude folder>/skills/library-metadata/scripts/`; run them with the Python in `machine.md`, with `--root "<project root>"`.
+This skill maintains the project library named in the "Project library" block of the project `CLAUDE.md`. The project root is the folder the skill was invoked from. It corrects entries, adds papers, loads and attaches PDFs, and appends keywords, and writes only through the shared helper `endnote_lib.py` (command form in `machine.md`). The helper refuses any library outside `sources/references/` of the project and any protected path; an independent library (a personal one, for example) is read only, through `mcp__endnote__*`. The scripts of this skill are in `<claude folder>/skills/library-metadata/scripts/`; run them with the Python in `machine.md`, with `--root "<project root>"`.
 
 ## Finding the library
 
 - Read the "Project library" block: the library path, the log folder and the MCP registration (`endnote-project`).
-- Run `endnote_lib.py info --lib "<library>"` first. When the library is open in EndNote the helper refuses: stop and tell the user to close it. Do not retry.
+- Run `endnote_lib.py info --lib "<library>"` first. When the library is open in EndNote the helper refuses: ask the user to close it and wait for the reply, then run `info` once more. If it still refuses, stop.
 - If the project has no such block, or `info` reports no library at that path, stop, write nothing, and say so. Name the setup: create the library in `sources/references/`, add the block with `project.py init --library`, and register `endnote-project` (Agent-docs README, section "A project EndNote library").
 - Entry types differ per library. If `<log folder>/entry_types.json` does not exist, run `endnote_lib.py types`, find the integers for a journal article and a book chapter from the example titles, and write `{"journal-article": <int>, "book-chapter": <int>, "_evidence": "<entry ids and titles used>"}`. If the examples do not settle it, ask the user.
 
 ## Before sending anything off the machine
 
-Ask the user once per invocation, naming what is sent (titles read from PDFs, DOIs) and where (arXiv, CrossRef, DataCite and OpenAlex). Without a yes, do only the local steps. The scripts send the OpenAlex key as described in `machine.md` and send no e-mail address.
+Ask the user once per invocation, naming what is sent (titles read from PDFs, DOIs) and where (arXiv, CrossRef, DataCite and OpenAlex), and that PDFs are downloaded from open-access addresses. Without a yes, do only the local steps. The scripts send the OpenAlex key as described in `machine.md` and send no e-mail address.
 
 ## Tasks
 
@@ -24,23 +24,26 @@ Ask the user once per invocation, naming what is sent (titles read from PDFs, DO
    - For an entry flagged because its file name or recorded title is wrong, read the first page with `mcp__endnote-project__read_linked_file_text` (`first_page=1`, `last_page=1`), put the printed title in a CSV with columns `id, query`, and run `lookup.py` again with `--queries`.
    - For an entry flagged for no text layer, run `ocr_pdf.py` with the interpreter of the OCR environment and the Tesseract path in `machine.md`, with the same `--out`, then run `lookup.py` again.
    - Run `apply.py --lib "<library>" --proposals "<log folder>/<task>" --types "<log folder>/entry_types.json" --log "<log folder>"`. It writes the verified entries only. Use `--overrides` only for values printed on the PDF itself, with that as the source.
-2. **Add papers.** Write a CSV with `doi` and, as known, `record`, `title`, `pdf`, `linked`, `year_fallback` and `note` (see the header of `add.py`), then run `add.py --lib "<library>" --list <csv> --types "<log folder>/entry_types.json" --log "<log folder>"`. A PDF comes from an open-access address (`url:`) or a local file (`file:`). For a paper held in an independent library, take the file path from `mcp__endnote__list_linked_files` (`resolved_path`): the file is only read and copied. Set `linked` to `yes` only for such a file.
-3. **Append keywords.** Write a CSV with `id, keywords` and run `endnote_lib.py tag --lib "<library>" --csv <csv> --prefixes "<prefixes in the block>" --log "<log folder>" --source "<records used>"`. Reading depth comes from the project's reading records only, never from an abstract. Match a record to an entry by DOI, then by title with first author and year; a record that names several papers counts for each; duplicate entries get the same keywords; the deepest reading depth wins. Which keywords to propose is project specific: take them from the project records.
+2. **Add papers.** Write a CSV with `doi` and, as known, `record`, `title`, `pdf`, `linked`, `year_fallback` and `note` (see the header of `add.py`), then run `add.py --lib "<library>" --list <csv> --types "<log folder>/entry_types.json" --log "<log folder>"`. A PDF comes from an open-access address (`url:`), the address OpenAlex gives for the DOI (`oa`) or a local file (`file:`). For a paper held in an independent library, take the file path from `mcp__endnote__list_linked_files` (`resolved_path`): the file is only read and copied. Set `linked` to `yes` only for such a file. A paper already held without a PDF gets the PDF attached. A download that fails its check is kept in `sources/library-pending/` with its reason.
+3. **Load a folder of PDFs.** For PDFs given for the library, run `import_pdfs.py --lib "<library>" --folder <folder> --out "<log folder>/<task>"`, then `add.py` with `--list "<log folder>/<task>/import_list.csv"`. Report `unresolved.csv`. For scans, run `ocr_pdf.py --pdfs <folder> --out "<log folder>/<task>"` first and pass `--ocr-dir "<log folder>/<task>/ocr"` to both scripts.
+4. **Attach PDFs to entries.** Write a CSV with `id`, `pdf` and, as needed, `linked`, then run `attach.py --lib "<library>" --list <csv> --log "<log folder>"` (`--ocr-dir` as above). An entry with a PDF is never given another.
+5. **Append keywords.** Write a CSV with `id, keywords` and run `endnote_lib.py tag --lib "<library>" --csv <csv> --prefixes "<prefixes in the block>" --log "<log folder>" --source "<records used>"`. Reading depth comes from the project's reading records only, never from an abstract. Match a record to an entry by DOI, then by title with first author and year; a record that names several papers counts for each; duplicate entries get the same keywords; the deepest reading depth wins. Which keywords to propose is project specific: take them from the project records.
 
 ## Deliverables
 
-All files go in the log folder named in the block, under fixed names. Library changes are not run controlled.
+All files go in the log folder named in the block, under fixed names. Library changes are not run controlled. Pass `--baseline` to the first write of a task (`apply.py`, `add.py`, `attach.py`, `endnote_lib.py tag`), so its backup is kept as the state at the start of the task.
 
 - `changes.csv`: every changed field written by the helper (entry, field, before, after, source), and one `check` row per entry handled by `apply.py` with its result (verified with the number of fields changed, or flagged with the reason).
-- `added.csv`: every row of an `add.py` list, with the new id or the reason it was not added.
-- `<task>/proposals.csv` and `<task>/proposals.json`, `<task>/ocr/`, and `entry_types.json`.
+- `added.csv`: every row of an `add.py` list, with the new id, the entry a PDF was attached to, or the reason it was not added.
+- `attached.csv`: every row of an `attach.py` list, with the result or the reason.
+- `<task>/proposals.csv` and `<task>/proposals.json`, `<task>/import_list.csv` and `<task>/unresolved.csv`, `<task>/ocr/`, and `entry_types.json`.
 
-In the reply, report: entries written and fields changed, entries flagged with their reasons, rows not added with their reasons, any refusal by the helper, and the backup folder (`endnote_lib.py info` gives the count and size). Remind the user that new authors, journals and keywords may not appear in EndNote's term lists until Library, Recover Library is run.
+In the reply, report: entries written and fields changed, entries flagged with their reasons, rows not added with their reasons, PDFs kept as pending, any refusal by the helper, and the backups (`endnote_lib.py info` gives the count and size). Tell the user that new authors, journals and keywords appear in EndNote's term lists after Library, Define Term Lists, select the list, Update List, All References ([EndNote help](https://docs.endnote.com/docs/endnote/2025/v1/windows/en/content/06termlists/manually_updating_trmlsts.htm)); Recover Library is not the remedy.
 
 ## Checks
 
 - Write nothing for a flagged entry or a row that failed a check. Do not fill a gap with a plausible value; report it as missing and say what would settle it.
 - A DOI that CrossRef does not find is not proof of a wrong DOI; report it as not found in CrossRef.
 - A paper whose copy is in the trash is reported, not added.
-- Never delete an entry or a PDF, never remove a keyword, and never write to a library other than the one in the block. When the helper refuses, report the refusal; do not work around it.
+- Never delete an entry or a PDF, never replace a linked PDF, never remove a keyword, and never write to a library other than the one in the block. When the helper refuses, report the refusal; do not work around it.
 - Name the checks that failed as well as the ones that passed.
