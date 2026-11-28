@@ -1452,6 +1452,29 @@ class ProjectScript(unittest.TestCase):
         self.assertIn("Exists, left as it is: the Project library block", r.stdout)
         self.assertEqual(claude.read_text(encoding="utf-8"), text)
 
+    def test_init_library_writes_library_json_once(self):
+        import json
+        self.level("minimal")
+        refs = self.root / "sources" / "references"
+        refs.mkdir(parents=True)
+        (refs / "Only Library.enl").write_bytes(b"")
+        r = self.pr("init", "--level", "minimal", "--library", "--templates", str(self.templates))
+        self.assertIn("Would add: sources/references/library.json (library Only Library.enl", r.stdout)
+        self.assertFalse((refs / "library.json").exists())
+        r = self.pr("init", "--level", "minimal", "--library", "--apply", "--flat", "--templates", str(self.templates))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = json.loads((refs / "library.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg, {"library": "Only Library.enl", "log": "logs/library", "prefixes": "read:,proj:"})
+        (refs / "library.json").write_text('{"library": "Edited.enl"}', encoding="utf-8")
+        r = self.pr("init", "--level", "minimal", "--library", "--apply", "--flat", "--templates", str(self.templates))
+        self.assertIn("Exists, left as it is: sources/references/library.json", r.stdout)
+        self.assertEqual((refs / "library.json").read_text(encoding="utf-8"), '{"library": "Edited.enl"}')
+        (refs / "Second.enl").write_bytes(b"")
+        (refs / "library.json").unlink()
+        r = self.pr("init", "--level", "minimal", "--library", "--templates", str(self.templates))
+        self.assertIn("library [name].enl", r.stdout)
+        self.assertIn("fill in the library name", r.stdout)
+
     def test_init_adds_missing_files_and_never_overwrites(self):
         self.level("handoff")
         handoff = self.root / "records" / "HANDOFF.md"

@@ -1,8 +1,13 @@
 r"""
 EndNote MCP server: read-only access to an EndNote library for sourcing references.
 
-Inputs:  an EndNote .enl library file. The path is required, in the
-         ENDNOTE_LIBRARY_PATH environment variable; there is no default.
+Inputs:  an EndNote .enl library file, named in one of two ways (there is no default):
+         ENDNOTE_LIBRARY_PATH=<path to the .enl file> serves that library (the independent
+         library); ENDNOTE_PROJECT_LIBRARY=1 serves the project library named in
+         <project>/sources/references/library.json, found at each call from the folder the
+         session started in (CLAUDE_PROJECT_DIR, else the working folder) or a folder above it.
+         The file names a library file in that folder only ({"library": "<name>.enl", ...}),
+         so this mode can never serve a library elsewhere.
          Test history: docs/endnote-mcp-spec.md.
 Outputs: MCP tools returning bibliographic records, search results, and text
          extracted from linked files (e.g. PDFs). No field is ever written back.
@@ -21,6 +26,10 @@ Changed: 2026-11-21. Entries in the trash are left out unless include_trash is s
          when a PDF has no text layer. One registration serves one library: a project
          library is served by a second registration (see README.md).
          Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }211126$
+Changed: 2026-11-28. ENDNOTE_PROJECT_LIBRARY=1: one registration serves the project library of
+         whichever project the session is in, from sources/references/library.json; a session
+         outside a project gets a "no project library" error from every tool.
+         Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }281126$
 
 Every database connection opens the .enl file with SQLite's mode=ro URI flag,
 so a write attempt fails at the driver level rather than relying on this code
@@ -32,6 +41,7 @@ the application, which otherwise surfaces as an opaque driver error. That
 check turns it into a clear, actionable message returned to the caller
 instead. This server never tries to close EndNote itself.
 """
+import json
 import os
 import sqlite3
 import urllib.parse
@@ -40,9 +50,12 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 LIBRARY_PATH = os.environ.get("ENDNOTE_LIBRARY_PATH")
-if not LIBRARY_PATH:
-    raise SystemExit("ENDNOTE_LIBRARY_PATH is not set. Register the server with "
-                     "-e ENDNOTE_LIBRARY_PATH=<path to the .enl file>.")
+PROJECT_MODE = os.environ.get("ENDNOTE_PROJECT_LIBRARY") == "1"
+if not LIBRARY_PATH and not PROJECT_MODE:
+    raise SystemExit("Neither ENDNOTE_LIBRARY_PATH nor ENDNOTE_PROJECT_LIBRARY is set. Register the server with "
+                     "-e ENDNOTE_LIBRARY_PATH=<path to the .enl file>, or with -e ENDNOTE_PROJECT_LIBRARY=1 "
+                     "for the project library named in sources/references/library.json.")
+LIBRARY_JSON = Path("sources") / "references" / "library.json"
 
 REF_FIELDS = [
     "id", "author", "year", "title", "abstract", "keywords", "url", "notes",
@@ -65,8 +78,45 @@ TYPE_NAMES = {0: "Journal Article", 1: "Book", 2: "Thesis", 7: "Book Section", 1
 mcp = MCPServer("endnote")
 
 
-class LibraryLockedError(RuntimeError):
+class LibraryUnavailable(RuntimeError):
+    """No library can be read; the message says why. Every tool returns it as an error."""
+
+
+class LibraryLockedError(LibraryUnavailable):
     """The library file could not be opened, most likely because EndNote has it open."""
+
+
+class NoProjectLibraryError(LibraryUnavailable):
+    """In project mode, no usable sources/references/library.json at or above the session folder."""
+
+
+def project_library(start) -> str:
+    """The .enl file named in the nearest <folder>/sources/references/library.json at or above start."""
+    start = Path(start).resolve()
+    for d in [start, *start.parents]:
+        f = d / LIBRARY_JSON
+        if f.is_file():
+            try:
+                name = json.loads(f.read_text(encoding="utf-8")).get("library", "")
+            except (ValueError, AttributeError) as exc:
+                raise NoProjectLibraryError(f"{f} is not a JSON object with a 'library' name ({exc})") from exc
+            if not isinstance(name, str) or not name.lower().endswith(".enl") or Path(name).name != name:
+                raise NoProjectLibraryError(f"{f}: 'library' must be the name of a .enl file in that folder, "
+                                            f"not a path ({name!r})")
+            lib = f.parent / name
+            if not lib.is_file():
+                raise NoProjectLibraryError(f"{f} names {name}, which is not in {f.parent}")
+            return str(lib)
+    raise NoProjectLibraryError(f"No project library: there is no {LIBRARY_JSON.as_posix()} in {start} or a folder "
+                                "above it. This server serves only a project library; the independent library "
+                                "is read through its own registration.")
+
+
+def _library() -> str:
+    """The library this call reads: the fixed path, or the project library of the session folder."""
+    if LIBRARY_PATH:
+        return LIBRARY_PATH
+    return project_library(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
 
 
 def _ro_connect(path: str) -> sqlite3.Connection:
@@ -97,14 +147,26 @@ def _keywords(value: str) -> list[str]:
 
 
 @mcp.tool()
+def library_info() -> dict:
+    """Which library this server reads: the mode, the library path, and the project folder in project mode."""
+    if LIBRARY_PATH:
+        return {"mode": "fixed path", "library": LIBRARY_PATH}
+    start = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    try:
+        return {"mode": "project library", "session_folder": start, "library": project_library(start)}
+    except LibraryUnavailable as exc:
+        return {"mode": "project library", "session_folder": start, "error": str(exc)}
+
+
+@mcp.tool()
 def search_references(query: str = "", limit: int = 20, keyword: str = "",
                       include_trash: bool = False) -> list[dict]:
     """Search title, author, abstract, and keywords for a substring. keyword keeps only entries
     holding that exact keyword (for example read:full). Entries in the trash are left out unless
     include_trash is set. Read-only."""
     try:
-        con = _ro_connect(LIBRARY_PATH)
-    except LibraryLockedError as exc:
+        con = _ro_connect(_library())
+    except LibraryUnavailable as exc:
         return [{"error": str(exc)}]
     try:
         cur = con.cursor()
@@ -138,8 +200,8 @@ def search_references(query: str = "", limit: int = 20, keyword: str = "",
 def search_by_file_name(name: str, limit: int = 20, include_trash: bool = False) -> list[dict]:
     """Find entries whose linked file path contains name (older notes cite papers by file name). Read-only."""
     try:
-        con = _ro_connect(LIBRARY_PATH)
-    except LibraryLockedError as exc:
+        con = _ro_connect(_library())
+    except LibraryUnavailable as exc:
         return [{"error": str(exc)}]
     try:
         trash = "" if include_trash else "and r.trash_state = 0 "
@@ -156,8 +218,8 @@ def search_by_file_name(name: str, limit: int = 20, include_trash: bool = False)
 def get_reference(ref_id: int) -> dict:
     """Return the full bibliographic record for one reference id. Read-only."""
     try:
-        con = _ro_connect(LIBRARY_PATH)
-    except LibraryLockedError as exc:
+        con = _ro_connect(_library())
+    except LibraryUnavailable as exc:
         return {"error": str(exc)}
     try:
         cur = con.cursor()
@@ -173,21 +235,21 @@ def get_reference(ref_id: int) -> dict:
         con.close()
     try:
         rec["files"] = [f["file_path"] for f in _list_linked_files(ref_id)]
-    except LibraryLockedError as exc:
+    except LibraryUnavailable as exc:
         rec["files"] = {"error": str(exc)}
     return rec
 
 
 def _list_linked_files(ref_id: int) -> list[dict]:
-    """Raises LibraryLockedError if the library cannot be opened; callers must catch it."""
-    con = _ro_connect(LIBRARY_PATH)
+    """Raises LibraryUnavailable if the library cannot be opened; callers must catch it."""
+    con = _ro_connect(_library())
     try:
         cur = con.cursor()
         cur.execute("select file_path, file_type, file_pos from file_res where refs_id = ?", (ref_id,))
         rows = cur.fetchall()
     finally:
         con.close()
-    pdf_root = _pdf_root(LIBRARY_PATH)
+    pdf_root = _pdf_root(_library())
     results = []
     for file_path, file_type, file_pos in rows:
         resolved = pdf_root / file_path
@@ -206,7 +268,7 @@ def list_linked_files(ref_id: int) -> list[dict]:
     """List linked file attachments recorded for a reference id. Read-only."""
     try:
         return _list_linked_files(ref_id)
-    except LibraryLockedError as exc:
+    except LibraryUnavailable as exc:
         return [{"error": str(exc)}]
 
 
@@ -217,7 +279,7 @@ def read_linked_file_text(ref_id: int, file_index: int = 0, max_chars: int = 200
     first_page and last_page (1-based, 0 for the last page) limit the pages read from a PDF."""
     try:
         files = _list_linked_files(ref_id)
-    except LibraryLockedError as exc:
+    except LibraryUnavailable as exc:
         return {"error": str(exc)}
     if not files:
         return {"error": f"no linked files for reference id {ref_id}"}

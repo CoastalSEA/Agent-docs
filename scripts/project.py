@@ -2,6 +2,7 @@ r"""Report which project template level a project is at, and add the missing tem
 
 Created using: $\text {Created using: }\ claude-sonnet-5-5-\text{v}5.5-\text {date: }101126$
 Modified using: claude-opus-5-5-v5.5-date: 231126 (version 1.3: the outputs layout, through outputs_layout.py)
+Modified using: claude-opus-5-5-v5.5-date: 281126 (version 1.5: --library also writes sources/references/library.json)
 Modified using: claude-opus-5-5-v5.5-date: 231126 (version 1.4: in a flat project with topic prefixes in
                 outputs/TOPICS.md, status checks the prefixes instead of giving the size advice)
 
@@ -25,7 +26,9 @@ Usage: project.py status [--quiet] [--root <project root>]
             a file, and appends missing lines to `.gitignore`. An existing `CLAUDE.md` that differs from the template
             is left as it is and named, so that it is merged by hand. --library also appends the block in
             `project-library-block.md` (a project EndNote library under `sources/references/`) to `CLAUDE.md`
-            when it has no "## Project library" heading; fill in its brackets.
+            when it has no "## Project library" heading, and writes `sources/references/library.json` when it
+            does not exist: the library (the one .enl file in that folder, else "[name].enl" to fill in), the
+            log folder (logs/library) and the keyword prefixes (read:,proj:). Edit the file to change them.
             In a project with no task folder, run tag, INDEX.md row or outputs/TOPICS.md, the dry run prints the
             outputs layout choice, and --apply needs one of --topics, --flat or --layout-later: it writes
             outputs/TOPICS.md with the matching layout line (--topics also writes the default topic). Elsewhere the
@@ -38,6 +41,7 @@ Exit:    0 on success; 1 if init --apply needs a layout option; 2 if the folder 
 Version: see VERSION; `--version` prints it.
 """
 import argparse
+import json
 import os
 import re
 import shutil
@@ -48,7 +52,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # outputs_layout.py is installed beside this script
 import outputs_layout as ol  # noqa: E402
 
-VERSION = "1.4"
+VERSION = "1.5"
 LEVELS = ("minimal", "handoff", "full")
 LEVEL_FILES = {
     "minimal": ["CLAUDE.md"],
@@ -279,6 +283,14 @@ def template_files(templates, level):
 
 LIBRARY_BLOCK = "project-library-block.md"
 LIBRARY_HEADING = "## Project library"
+LIBRARY_JSON = Path("sources") / "references" / "library.json"
+LIBRARY_DEFAULTS = {"log": "logs/library", "prefixes": "read:,proj:"}
+
+
+def library_json(root):
+    """The settings library.json would get: the one .enl file in sources/references/, else a name to fill in."""
+    libs = sorted(p.name for p in (root / LIBRARY_JSON.parent).glob("*.enl")) if (root / LIBRARY_JSON.parent).is_dir() else []
+    return {"library": libs[0] if len(libs) == 1 else "[name].enl", **LIBRARY_DEFAULTS}
 
 
 def init(root, level, templates, apply, library=False, layout=None):
@@ -325,7 +337,15 @@ def init(root, level, templates, apply, library=False, layout=None):
     if library and not want_block:
         print("Exists, left as it is: the Project library block in CLAUDE.md")
     if want_block:
-        print(f"{verb} to CLAUDE.md: the Project library block (fill in its brackets)")
+        print(f"{verb} to CLAUDE.md: the Project library block")
+    lib_json = root / LIBRARY_JSON
+    want_json = library and not lib_json.exists()
+    if library and not want_json:
+        print(f"Exists, left as it is: {LIBRARY_JSON.as_posix()}")
+    if want_json:
+        cfg = library_json(root)
+        print(f"{verb}: {LIBRARY_JSON.as_posix()} (library {cfg['library']}, log {cfg['log']}, prefixes "
+              f"{cfg['prefixes']})" + ("; fill in the library name" if cfg["library"] == "[name].enl" else ""))
     if fresh and layout is None:
         print(LAYOUT_CHOICE)
     elif fresh:
@@ -334,7 +354,7 @@ def init(root, level, templates, apply, library=False, layout=None):
     elif layout is not None:
         print("Outputs layout: not written, because the project already has runs or an outputs/TOPICS.md.")
     write_layout = fresh and layout is not None
-    if not add and not ignore and not want_block and not write_layout:
+    if not add and not ignore and not want_block and not want_json and not write_layout:
         print("Nothing to add.")
     if apply:
         for src, dst, _ in add:
@@ -355,12 +375,15 @@ def init(root, level, templates, apply, library=False, layout=None):
             text = claude.read_text(encoding="utf-8")
             with open(claude, "w", encoding="utf-8", newline="") as fh:
                 fh.write(text + ("" if text.endswith("\n") else "\n") + "\n" + lib_block.read_text(encoding="utf-8"))
+        if want_json:
+            lib_json.parent.mkdir(parents=True, exist_ok=True)
+            lib_json.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         if write_layout:
             rows = [(ol.DEFAULT_TOPIC, "none", ol.DEFAULT_SCOPE, "none", "open")] if layout == "topics" else []
             (root / "outputs").mkdir(exist_ok=True)
             with open(root / "outputs" / ol.REGISTRY, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(ol.registry_text(layout, rows, ol.DEFAULT_TOPIC))
-    elif add or ignore or want_block or write_layout:
+    elif add or ignore or want_block or want_json or write_layout:
         print("Dry run: nothing written. Add --apply to write.")
     return 0
 

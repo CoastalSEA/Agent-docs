@@ -7,9 +7,11 @@ library (an independent library, such as a personal one) is never written: a wri
 lies inside `<root>/sources/references/`, and always refused for a path listed in the protected-paths file
 (`<claude folder>/rules/protected-paths.txt`, read as `hook_guard.py` reads it).
 
-Usage: endnote_lib.py <command> --lib <library .enl> [options] [--root <project root>]
+Usage: endnote_lib.py <command> [--lib <library .enl>] [options] [--root <project root>]
        endnote_lib.py --version
   --root may stand anywhere in the command line; the default is the current folder. --lib is relative to the root.
+  Without --lib, the library, and the defaults for --log and --prefixes, come from
+  <root>/sources/references/library.json: {"library": "<name>.enl", "log": "<folder>", "prefixes": "read:,proj:"}.
   info                        counts (active, in the trash), agreement of the two files, journal modes, lock state,
                               backups and their total size
   list [--keyword K]          active entries: id, year, first author, title (K: exact keyword)
@@ -106,6 +108,7 @@ VERSION = "1.2"
 KEEP_BACKUPS = 5            # dated backups kept after a checked write, besides the most recent baseline
 BASELINE = "BASELINE"       # marker file in a backup folder: the state at the start of a task
 STAMP = re.compile(r"^(\d{6}-\d{6})(?:-(\d+))?$")
+LIBRARY_JSON = Path("sources") / "references" / "library.json"   # names the project library under the root
 TESTED_ENDNOTE = "EndNote 2025.4.1 (build 20759)"
 EDITABLE = ("reference_type", "author", "year", "title", "secondary_title", "volume", "number", "pages", "publisher",
             "electronic_resource_number", "url", "keywords", "abstract", "notes", "place_published", "date",
@@ -125,6 +128,23 @@ def paths(lib):
     enl = Path(lib).resolve()
     data = enl.with_name(enl.stem + ".Data")
     return enl, data, data / "sdb" / "sdb.eni"
+
+
+def library_config(root):
+    """The settings in <root>/sources/references/library.json, with "lib" the path of the library it names.
+    The library must be a .enl file in that folder (a name, not a path). Raises LibraryError otherwise."""
+    f = Path(root).resolve() / LIBRARY_JSON
+    if not f.is_file():
+        raise LibraryError(f"no --lib given and no {f}: name the library with --lib, or write library.json "
+                           '({"library": "<name>.enl", "log": "<folder>", "prefixes": "read:,proj:"})')
+    try:
+        cfg = json.loads(f.read_text(encoding="utf-8"))
+        name = cfg.get("library", "")
+    except (ValueError, AttributeError) as e:
+        raise LibraryError(f"{f} is not a JSON object with a 'library' name ({e})") from e
+    if not isinstance(name, str) or not name.lower().endswith(".enl") or Path(name).name != name:
+        raise LibraryError(f"{f}: 'library' must be the name of a .enl file in that folder, not a path ({name!r})")
+    return {**cfg, "lib": f.parent / name}
 
 
 def _norm(p):
@@ -719,11 +739,11 @@ def main(argv):
     ap.add_argument("command", choices=("info", "list", "types", "check", "backup", "restore", "update", "add",
                                         "attach", "tag"))
     ap.add_argument("tag_name", nargs="?", help="restore: the backup folder name")
-    ap.add_argument("--lib", required=True)
+    ap.add_argument("--lib")
     ap.add_argument("--json")
     ap.add_argument("--csv")
     ap.add_argument("--pdf")
-    ap.add_argument("--prefixes", default="")
+    ap.add_argument("--prefixes")
     ap.add_argument("--keyword")
     ap.add_argument("--source", default="")
     ap.add_argument("--log")
@@ -731,7 +751,17 @@ def main(argv):
     ap.add_argument("--baseline", action="store_true")
     a = ap.parse_args(rest)
     root = Path(root_arg).resolve() if root_arg else Path.cwd().resolve()
-    lib = Path(a.lib) if Path(a.lib).is_absolute() else root / a.lib
+    if a.lib:
+        lib, cfg = (Path(a.lib) if Path(a.lib).is_absolute() else root / a.lib), {}
+    else:
+        try:
+            cfg = library_config(root)
+        except LibraryError as e:
+            print(f"Unusable input: {e}", file=sys.stderr)
+            return 2
+        lib = cfg["lib"]
+    a.log = a.log or cfg.get("log")
+    a.prefixes = a.prefixes if a.prefixes is not None else cfg.get("prefixes", "")
     log = (Path(a.log) if Path(a.log).is_absolute() else root / a.log) if a.log else None
     if not paths(lib)[0].is_file():
         print(f"No library {lib}", file=sys.stderr)

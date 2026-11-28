@@ -139,7 +139,7 @@ Reports which project template level a project is at (minimal, handoff or full),
 - `init` is a dry run unless `--apply` is given. It adds the files of the level that are missing, never overwrites a file, and appends the missing lines to `.gitignore` (the `sources/` line at least, in a git project). An existing `CLAUDE.md` that differs from the template is left as it is and named, so that it is merged by hand.
 - `status` also reports the outputs layout: flat, topics with the open topics, or undecided. While it is undecided the last line ends with `OUTPUTS LAYOUT UNDECIDED`, so the session raises it. In a flat project whose `outputs/TOPICS.md` lists topic prefixes it reports instead the number of task folders that start with no listed prefix and are not named there, with advice naming them. In any other flat project with 15 or more task folders it adds advice that acts within the project: archive finished tasks, and begin new task names with a phase prefix such as `wp2-`.
 - In a project with no task folder, run tag, INDEX row or `outputs/TOPICS.md`, the dry run of `init` prints the layout choice, and `--apply` needs one of `--topics` (a plan with phases or work packages, or many runs expected), `--flat` (a series of prompts with no plan) or `--layout-later` (decide before the first run). It writes `outputs/TOPICS.md` at every level; `--topics` also writes the default topic. In a project that already has runs, or a `TOPICS.md`, the options are not needed and nothing about the layout is written. Exit code 1 when `--apply` needs an option.
-- `--library` also appends the block in `claude-md/project-library-block.md` to `CLAUDE.md` (a project EndNote library under `sources/references/`), unless `CLAUDE.md` already has a `## Project library` heading. Fill in its brackets.
+- `--library` also appends the block in `claude-md/project-library-block.md` to `CLAUDE.md` (a project EndNote library under `sources/references/`), unless `CLAUDE.md` already has a `## Project library` heading, and writes `sources/references/library.json` unless it exists: the one `.enl` file in that folder (else `[name].enl` to fill in), log folder `logs/library`, prefixes `read:,proj:`. Edit the file to change them.
 - `--templates` is needed when the script is run from `~/.claude/scripts/`. It is optional when the script is run from the repository.
 - The memory folder is `~/.claude/projects/<project path with dashes>/memory/` (under `CLAUDE_CONFIG_DIR` if that is set).
 - Exit code 0 on success, 1 if `init --apply` needs a layout option, 2 if the folder or the templates cannot be used.
@@ -216,8 +216,10 @@ The `proofread` skill edits Word files with scripts from the `docx` skill (`offi
 Reads and maintains a project EndNote library: a library under `sources/references/` in the project root, which the project keeps as a project source. Every other library is read only: a write is refused unless the library lies inside `<root>/sources/references/`, and always refused for a path in `protected-paths.txt` (the file `hook_guard.py` reads). The EndNote MCP server stays read only; this helper is the only way to write.
 
 ```
-<python> endnote_lib.py <command> --lib "sources/references/<name>.enl" [options] [--root <project root>]
+<python> endnote_lib.py <command> [--lib "sources/references/<name>.enl"] [options] [--root <project root>]
 ```
+
+Without `--lib`, the library comes from `<root>/sources/references/library.json` (`{"library": "<name>.enl", "log": "<folder>", "prefixes": "read:,proj:"}`), which also gives the defaults for `--log` and `--prefixes`. `library` must name a `.enl` file in that folder, not a path.
 
 | Command | What it does |
 |---|---|

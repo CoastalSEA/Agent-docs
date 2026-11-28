@@ -78,5 +78,62 @@ class Server(unittest.TestCase):
         self.assertIn("lock is per library", r[0]["error"])
 
 
+@unittest.skipUnless(HAVE, "the server packages mcp and pypdf are not importable")
+class ProjectMode(unittest.TestCase):
+    """ENDNOTE_PROJECT_LIBRARY=1: the library comes from sources/references/library.json above the session folder."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.root = Path(cls.tmp.name) / "proj"
+        cls.lib = fx.make_library(cls.root)
+        saved = {k: os.environ.pop(k, None) for k in ("ENDNOTE_LIBRARY_PATH", "ENDNOTE_PROJECT_LIBRARY")}
+        os.environ["ENDNOTE_PROJECT_LIBRARY"] = "1"
+        try:
+            spec = importlib.util.spec_from_file_location("endnote_server_project_mode", SERVER)
+            cls.srv = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.srv)
+        finally:
+            os.environ.pop("ENDNOTE_PROJECT_LIBRARY", None)
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.json = self.root / "sources" / "references" / "library.json"
+        self.json.unlink(missing_ok=True)
+        (self.root / "sub" / "deeper").mkdir(parents=True, exist_ok=True)
+
+    def session(self, folder):
+        old = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(folder)
+        self.addCleanup(lambda: os.environ.pop("CLAUDE_PROJECT_DIR", None) if old is None
+                        else os.environ.__setitem__("CLAUDE_PROJECT_DIR", old))
+
+    def test_the_library_is_found_from_the_session_folder_or_below_it(self):
+        self.json.write_text('{"library": "Test Library.enl", "log": "logs/library"}', encoding="utf-8")
+        for folder in (self.root, self.root / "sub" / "deeper"):
+            self.session(folder)
+            self.assertEqual([h["id"] for h in self.srv.search_references("Heat transport")], [1])
+            self.assertEqual(Path(self.srv.library_info()["library"]), self.lib)
+
+    def test_without_library_json_every_tool_says_there_is_no_project_library(self):
+        self.session(self.root)
+        self.assertIn("No project library", self.srv.search_references("Heat")[0]["error"])
+        self.assertIn("No project library", self.srv.get_reference(1)["error"])
+        self.assertIn("No project library", self.srv.library_info()["error"])
+
+    def test_library_json_may_name_only_a_file_in_its_own_folder(self):
+        self.session(self.root)
+        for bad in ('{"library": "../elsewhere.enl"}', '{"library": "D:/Elsewhere/Personal Library.enl"}',
+                    '{"library": "notes.txt"}', '{"library": "Missing.enl"}', "not json"):
+            self.json.write_text(bad, encoding="utf-8")
+            self.assertIn("error", self.srv.library_info(), bad)
+            self.assertIn("error", self.srv.search_references("Heat")[0], bad)
+
+
 if __name__ == "__main__":
     unittest.main()

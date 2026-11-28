@@ -237,6 +237,32 @@ class CommandLine(Base):
         self.assertTrue(any((p / el.BASELINE).is_file() for p in el.backup_root(self.lib).iterdir()))
 
 
+    def test_library_json_names_the_library_log_and_prefixes(self):
+        refs = self.root / "sources" / "references"
+        (refs / "library.json").write_text('{"library": "Test Library.enl", "log": "logs/lib", "prefixes": "read:"}',
+                                           encoding="utf-8")
+        r = self.cli("info")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("active: 3", r.stdout)
+        f = Path(self.tmp.name) / "k.csv"
+        f.write_text("id,keywords\n2,proj:entropy\n", encoding="utf-8")
+        r = self.cli("tag", "--csv", str(f))
+        self.assertEqual(r.returncode, 1)                       # the prefixes of library.json do not allow proj:
+        self.assertIn("outside the vocabulary", r.stderr)
+        f.write_text("id,keywords\n2,read:partial\n", encoding="utf-8")
+        r = self.cli("tag", "--csv", str(f), "--source", "test")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.root / "logs" / "lib" / "changes.csv").is_file())
+        for bad in ('{"library": "../x.enl"}', '{"library": "Missing.enl"}', "[]"):
+            (refs / "library.json").write_text(bad, encoding="utf-8")
+            r = self.cli("info")
+            self.assertEqual(r.returncode, 2, bad)
+        (refs / "library.json").unlink()
+        r = self.cli("info")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("library.json", r.stderr)
+
+
 class Batches(Base):
     def pdf(self, name, lines=("x",)):
         p = Path(self.tmp.name) / name

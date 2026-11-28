@@ -29,13 +29,15 @@ Then start a new session, because a server added during a session loads only in 
 
 ## Project library
 
-A project that keeps its papers in a project library under `sources/references/` (see `claude-md/project-library-block.md`) gets a second registration of the same server for that library. The user-scope `endnote` registration, which serves the independent library, is left as it is. Register at local scope from the project root, so the path stays out of the project repository:
+A project that keeps its papers in a project library names it in `sources/references/library.json` (`{"library": "<name>.enl", "log": "<folder>", "prefixes": "read:,proj:"}`; `project.py init --library` writes it, see `claude-md/project-library-block.md`). One second registration of the same server, with no path, serves the project library of whichever project a session is in. The user-scope `endnote` registration, which serves the independent library, is left as it is. Register once, at user scope:
 
 ```
-claude mcp add endnote-project -s local -e ENDNOTE_LIBRARY_PATH="<project root>/sources/references/<name>.enl" -- <python> "<path to this folder>/endnote_server.py"
+claude mcp add endnote-project -s user -e ENDNOTE_PROJECT_LIBRARY=1 -- <python> "<path to this folder>/endnote_server.py"
 ```
 
-A session in that project then has both: `mcp__endnote__*` reads the independent library and `mcp__endnote-project__*` reads the project library. `citation-check` and `literature-search` use the project registration when the project `CLAUDE.md` names it. Start a new session after registering, and after any change to the server code: a running server is not reloaded.
+At each call the server looks for `sources/references/library.json` in the folder the session started in (`CLAUDE_PROJECT_DIR`, which Claude Code sets for MCP servers) or a folder above it. `library` must be the name of a `.enl` file in that folder, not a path, so this registration never serves a library elsewhere. In a folder with no such file every tool returns "No project library"; `library_info` names the library served. A local-scope `endnote-project` registration made for one project overrides this one there: remove it with `claude mcp remove endnote-project -s local` from that project root.
+
+A session in a project then has both: `mcp__endnote__*` reads the independent library and `mcp__endnote-project__*` reads the project library. `citation-check` and `literature-search` use the project registration when the project `CLAUDE.md` names it. Start a new session after registering, and after any change to the server code: a running server is not reloaded.
 
 The server stays read only for both. Entries of the project library are added and corrected only through `scripts/endnote_lib.py` (see `scripts/README.md`), which refuses to write to any library outside `sources/references/` of the project and to any protected path.
 

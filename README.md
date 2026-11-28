@@ -251,14 +251,16 @@ is a project source: the agent adds and corrects entries without asking, while e
 one, for example) stays read only.
 
 1. **EndNote.** Create the library in `sources/references/` and move the project papers into it.
-2. **Terminal.** Add the "Project library" block to `CLAUDE.md` with `project.py init --level <level> --library --apply`
-   and fill in its brackets (the library name and a log folder).
-3. **Terminal.** Register the read-only server for the library at local scope as `endnote-project`
-   (`mcp/endnote/README.md`, section "Project library"), then start a new session.
+2. **Terminal.** Run `project.py init --level <level> --library --apply`. It adds the "Project library" block to
+   `CLAUDE.md` and writes `sources/references/library.json` (the library, the log folder and the keyword prefixes);
+   check the file.
+3. **Terminal, once per machine.** Register the read-only server as `endnote-project` at user scope, with no library
+   path (`mcp/endnote/README.md`, section "Project library"), then start a new session. It serves the library named
+   in `library.json` of whichever project the session is in.
 4. Writes go only through `scripts/endnote_lib.py` (`scripts/README.md`). It refuses any library outside
    `sources/references/` and any protected path, refuses while EndNote has the library open, and backs up before each
-   write. The `library-metadata` skill finds verified metadata and adds papers through it. Run Library, Recover
-   Library in EndNote now and then: the helper does not update EndNote's term lists.
+   write. The `library-metadata` skill finds verified metadata, adds papers and attaches PDFs through it. The helper
+   does not update EndNote's term lists: after a batch, run Library, Define Term Lists, Update List in EndNote.
 
 ### Commands
 

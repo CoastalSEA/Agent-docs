@@ -14,14 +14,15 @@ Each release is an annotated git tag. A beta has a tag only, with no GitHub rele
 - Backups of a project library: after a write that passes `check`, the 5 most recent and the latest baseline are kept (`--baseline` marks the first write of a task), and older dated backups are removed. **The first write after upgrading removes the older dated backups of each project library.** Other folders in `library-backups/` are left alone.
 - The term list advice is now EndNote's Update List, with the help page cited; Recover Library made a copy without term lists. The message for a disagreement between the two library files no longer names an EndNote command.
 - When the library is open in EndNote, the `library-metadata` skill asks the user to close it and checks once more, instead of stopping.
+- **One registration for every project library.** A project names its library in `sources/references/library.json` (library, log folder, keyword prefixes), which `project.py init --library` writes. `endnote-project` is registered once at user scope with `ENDNOTE_PROJECT_LIBRARY=1` and serves the library of whichever project the session is in; a new `library_info` tool names it. `endnote_lib.py` takes `--lib`, `--log` and `--prefixes` from the same file. The `endnote` registration of the independent library is unchanged.
 
 ### Script versions
 
-`endnote_lib` 1.2, `add` 1.2, `libmeta` 1.2, `ocr_pdf` 1.1, `attach` 1.0, `import_pdfs` 1.0.
+`endnote_lib` 1.2, `add` 1.2, `libmeta` 1.2, `ocr_pdf` 1.1, `attach` 1.0, `import_pdfs` 1.0, `project` 1.5.
 
 ### Upgrading
 
-Add `attach` to the `endnote_lib.py` command list in your `machine.md` (see `claude-md/user-files/machine.example.md`), then run `python deploy.py doctor`.
+Add `attach` to the `endnote_lib.py` command list in your `machine.md` (see `claude-md/user-files/machine.example.md`), then run `python deploy.py doctor`. For each project library: write `sources/references/library.json` (or run `project.py init --library`), replace the old path line of its "Project library" block with the one in `claude-md/project-library-block.md`, and remove its local-scope `endnote-project` registration; then register `endnote-project` once at user scope (`mcp/endnote/README.md`).
 
 ## v1.0.0-beta.2
 
