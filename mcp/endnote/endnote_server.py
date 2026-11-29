@@ -140,7 +140,8 @@ def _ro_connect(path: str) -> sqlite3.Connection:
     con = None
     try:
         con = sqlite3.connect(uri, uri=True)
-        con.execute("select 1")
+        # read a table: "select 1" need not read the file, and then does not find a lock (seen on Linux)
+        con.execute("select count(*) from sqlite_master").fetchone()
     except sqlite3.OperationalError as exc:
         if con is not None:
             con.close()

@@ -122,6 +122,32 @@ class Server(unittest.TestCase):
             holder.close()
         self.assertIn("lock is per library", r[0]["error"])
 
+    def test_a_lock_that_shows_only_when_a_table_is_read_gives_the_message(self):
+        class Locked:
+            """A connection to a locked library on a system where "select 1" does not read the file (Linux in CI)."""
+            closed = False
+
+            def execute(self, sql, *args):
+                if " from " in sql:
+                    raise sqlite3.OperationalError("database is locked")
+                return self
+
+            def cursor(self):
+                return self
+
+            def fetchone(self):
+                return (1,)
+
+            def close(self):
+                self.closed = True
+
+        for call in (lambda: self.srv.search_references("Heat")[0], lambda: self.srv.search_by_file_name("Alpha")[0],
+                     lambda: self.srv.get_reference(1), lambda: self.srv.read_linked_file_text(1)):
+            con = Locked()
+            with mock.patch.object(self.srv.sqlite3, "connect", lambda *a, **k: con):
+                self.assertIn("lock is per library", call()["error"])
+            self.assertTrue(con.closed)
+
 
 @unittest.skipUnless(HAVE, "the server packages mcp and pypdf are not importable")
 class ProjectMode(unittest.TestCase):
@@ -163,7 +189,7 @@ class ProjectMode(unittest.TestCase):
         for folder in (self.root, self.root / "sub" / "deeper"):
             self.session(folder)
             self.assertEqual([h["id"] for h in self.srv.search_references("Heat transport")], [1])
-            self.assertEqual(Path(self.srv.library_info()["library"]), self.lib)
+            self.assertEqual(Path(self.srv.library_info()["library"]), self.lib.resolve())   # the server gives the full path
 
     def test_without_library_json_every_tool_says_there_is_no_project_library(self):
         self.session(self.root)

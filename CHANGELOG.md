@@ -5,6 +5,8 @@ Each release is an annotated git tag. A beta has a tag only, with no GitHub rele
 ## Unreleased
 
 - **CI** installs `mcp` and `pypdf` (`tests/requirements-ci.txt`) and fetches the full history. `tests/run_ci.py` fails the run when a test of the EndNote tools or of reading PDFs is skipped. New tests start the EndNote server and call its tools with an MCP client. Without the package `mcp`, the server tests are skipped, also when they are run from the repository root, where the folder `mcp/` was taken for the package.
+- **EndNote server.** On Linux, the server's check did not find the lock on a library, so a tool gave a "database is locked" error instead of the message that says what to do. The check now reads a table. Beta.3 and earlier have this error, which the first CI run of the server tests found. It was not seen on Windows or macOS.
+- Two tests failed when the temporary folder had a short name or was a link. They now compare full paths.
 
 ## v1.0.0-beta.3
 

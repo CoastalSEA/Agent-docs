@@ -1861,7 +1861,8 @@ class FlatProjectUnchanged(unittest.TestCase):
             (self.old / name).write_text(text, encoding="utf-8")
 
     def cycle(self, scripts, label):
-        base = Path(self.tmp.name) / label
+        # the scripts print full paths; the temporary folder can be a short name (Windows) or a link (macOS)
+        base = Path(self.tmp.name).resolve() / label
         root = base / "proj"
         (root / "outputs").mkdir(parents=True)
         (root / "records").mkdir()
