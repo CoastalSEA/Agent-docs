@@ -46,6 +46,7 @@ A project EndNote library can now serve as the project's store of PDFs: the agen
 - Only the types that were checked in EndNote have confirmed labels. Check the first entry of any other type in EndNote, and measure the table again with `calibrate_types.py` for another EndNote version.
 - `proofread` with the current Anthropic `docx` scripts: in the first runs (9 of 10 and 13 of 14 checks) both replies left out that citation accuracy is not checked. After the summary rules were made stricter, one run of each fixture passed (10 of 10 and 14 of 14). Both replies made the statement, but did not use the numbered layout or the set wording, which the fixtures do not check, so the change is not shown to be the reason. Auto mode refused the skill's own Word check in all four runs, and the replies said so; the test runner opened each file in Word without an error.
 - The project library has been used on Windows only. v1.0 still waits for a clean install on macOS.
+- Added after the release: **do not change a library on a Mac with this version.** The check that refuses a write while EndNote has the library open has been tested with EndNote on Windows only. On a Mac, a write to an open library may not be refused and could damage it. This also applies to beta.2, the first version with the project library. A safe first test is in `scripts/README.md` on `main`.
 
 ### Upgrading from v1.0.0-beta.2
 

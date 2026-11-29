@@ -251,6 +251,11 @@ is a project source and its store of PDFs: the agent adds and corrects entries a
 every independent library (a personal one, for example) stays read only. It asks before it sends anything off the
 machine, and before it removes a keyword, except to record a deeper reading depth from the reading records.
 
+**Warning: do not change a library on a Mac**, with the helper or with the `library-metadata` skill. The check that
+refuses a write while EndNote has the library open has been tested with EndNote on Windows only. On a Mac it may
+not find that the library is open, and a write to an open library could damage it. The CI tests on macOS do not
+run EndNote, so they do not test this. A safe first test is in `scripts/README.md` (section `endnote_lib.py`).
+
 1. **EndNote.** Create the library in `sources/references/` and move the project papers into it.
 2. **Terminal.** Run `project.py init --level <level> --library --apply`. It adds the "Project library" block to
    `CLAUDE.md` and writes `sources/references/library.json` (the library, the log folder and the keyword prefixes);
