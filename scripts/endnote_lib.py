@@ -17,7 +17,7 @@ Usage: endnote_lib.py <command> [--lib <library .enl>] [options] [--root <projec
                               backups and their total size
   list [--keyword K] [--no-pdf]  active entries: id, year, first author, title (K: exact keyword; --no-pdf: only
                               entries with no linked file)
-  types                       entry type integers in use, with a count and one example title each
+  types                       entry type integers in use, with a count, one example title and the type name
   check                       integrity of the tables this helper writes, in both files, and their agreement
   backup                      copy the .enl file and Data/sdb/ (without pdb.eni) to a timestamped backup folder,
                               marked as a baseline
@@ -82,8 +82,9 @@ user: entries, DOI links and a keyword search were correct), for the behaviour o
 4. A changed record gets a new stamp: ref_props.rec_stamp and the counter in misc (code 22, subcodes 0 and 1,
    bytes of the number) go up by one per record; record_last_updated and added_to_library are Unix seconds. (R)
 5. Authors and keywords are one string, entries separated by a carriage return. (R)
-6. Entry types are internal integers that differ from EndNote XML export numbers; the mapping is taken from the
-   target library (command `types`). (R)
+6. Entry types are internal integers that differ from EndNote XML export numbers. Their names come from
+   skills/library-metadata/endnote_types.json (calibrate_types.py). A number the library does not use yet still
+   needs allow_types: almost every number from 0 to 57 is a type, so a typing error would give a wrong one. (R)
 7. Attachments: file_res(refs_id, file_path, file_type=1, file_pos), file_path relative to <name>.Data/PDF/ as
    <ten digits>/<file name>, the name cut to 50 characters with .pdf. (R)
 8. The term lists (table terms) and the PDF index are not updated: new authors, journals and keywords show in the
@@ -118,7 +119,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.4"
+VERSION = "1.5"
 KEEP_BACKUPS = 1            # most recent dated backups kept after a checked write
 KEEP_BASELINES = 2          # most recent baselines kept as well (they may be the same folders)
 NOT_BACKED_UP = {"pdb.eni"}  # files of Data/sdb/ that are neither backed up nor restored
@@ -145,6 +146,19 @@ class LibraryError(RuntimeError):
 
 
 # ---------- paths and guards ----------
+
+# beside scripts/ in the repository and in the Claude folder; without the skill, types have no names
+TYPES_FILE = Path(__file__).resolve().parent.parent / "skills" / "library-metadata" / "endnote_types.json"
+
+
+def type_label(number):
+    """The EndNote name of a type integer, or "name not known"."""
+    try:
+        table = json.loads(TYPES_FILE.read_text(encoding="utf-8"))["types"]
+        return next((name for name, v in table.items() if int(v["id"]) == int(number)), "name not known")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "name not known"
+
 
 def paths(lib):
     """(.enl file, <name>.Data folder, Data/sdb/sdb.eni) of a library."""
@@ -469,8 +483,8 @@ def _check_fields(fields, known_types, allow_types):
     if "reference_type" in fields:
         t = int(fields["reference_type"])
         if t not in known_types and t not in set(allow_types or ()):
-            raise LibraryError(f"entry type {t} is not in use in this library (command types); "
-                               "allow it with --allow-type only with evidence of its meaning")
+            raise LibraryError(f"entry type {t} ({type_label(t)}) is not in use in this library; allow it with "
+                               "--allow-type if that is the type you mean")
 
 
 def _stamp(c, schema, ref_id):
@@ -933,7 +947,7 @@ def main(argv):
                 print(f"{r['id']}\t{r['year']}\t{first}\t{r['title']}")
         elif a.command == "types":
             for t, n, title in types(lib):
-                print(f"{t}\t{n}\t{title}")
+                print(f"{t}\t{n}\t{title}\t{type_label(t)}")
         elif a.command == "check":
             r = check(lib)
             print(r)

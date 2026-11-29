@@ -22,8 +22,8 @@ Method:  an entry with a DOI is looked up by that DOI: arXiv for a 10.48550/arXi
          PDF is looked up. A record found by title whose DOI differs from the recorded DOI is flagged with both DOIs;
          the recorded DOI is never replaced. Status 'verified' needs the surname of the first author and 70 percent of
          the title words (four letters or more) on the first four pages, and the record year within the window.
-         Everything else is 'flag', with the reason, and is not proposed. Records of a type other than an article,
-         chapter, report or preprint (a dataset, a book, a comment) are flagged for the entry type to be set by hand.
+         Everything else is 'flag', with the reason, and is not proposed. Records whose type has no EndNote type
+         (RECORD_TYPES in libmeta.py), and peer reviews and comments, are flagged for the type to be set by hand.
          An entry is flagged when another active entry holds the same DOI; a copy in the trash gives a note. An arXiv
          year that differs from the recorded year gives a note, because apply.py keeps a recorded year within one year.
 Exit:    0 on success; 2 for unusable input.

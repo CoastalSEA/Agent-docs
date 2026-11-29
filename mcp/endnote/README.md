@@ -41,9 +41,9 @@ A session in a project then has both: `mcp__endnote__*` reads the independent li
 
 The server stays read only for both. Entries of the project library are added and corrected only through `scripts/endnote_lib.py` (see `scripts/README.md`), which refuses to write to any library outside `sources/references/` of the project and to any protected path.
 
-- `library_info` names the library the server reads or, in project mode, says why there is none.
+- `library_info` names the library the server reads or, in project mode, says why there is none. It also gives the number of entry types it can name.
 - `search_references` takes `keyword` for an exact keyword (for example `read:full`; a substring search on `read:full` is loose), `no_pdf` for entries with no linked file (with an empty query, every such entry) and `include_trash`.
-- `get_reference` returns the entry type name with the integer (for the integers observed: 0 Journal Article, 1 Book, 2 Thesis, 7 Book Section, 10 Report; others without a name), whether the entry is in the trash, and its linked files.
+- `get_reference` returns the entry type name with the integer (all 55 types in `skills/library-metadata/endnote_types.json`, as `search_references` does; an integer that is not there has no name), whether the entry is in the trash, and its linked files.
 - `search_by_file_name` finds entries by the name of a linked file, for notes that cite papers by file name.
 - `read_linked_file_text` takes `first_page` and `last_page`, and says when a PDF has no text layer. The server does no OCR; the `library-metadata` skill has an OCR step.
 - A library open in EndNote cannot be read; the lock is per library file, so the other library stays readable.

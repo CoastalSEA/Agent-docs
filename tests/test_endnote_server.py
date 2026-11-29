@@ -6,12 +6,14 @@ The server needs the packages mcp and pypdf; the tests are skipped when they are
 The tool functions are called directly; no MCP session is started.
 """
 import importlib.util
+import json
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import endnote_fixture as fx  # noqa: E402
@@ -48,6 +50,32 @@ class Server(unittest.TestCase):
         self.assertEqual([h["id"] for h in self.srv.search_references(keyword="read:full")], [1])
         self.assertEqual(self.srv.search_references(keyword="read:f"), [])
         self.assertEqual([h["id"] for h in self.srv.search_references(keyword="*Ocean")], [1])
+
+    def test_every_type_of_the_table_has_its_name(self):
+        table = json.loads((REPO / "skills" / "library-metadata" / "endnote_types.json").read_text(encoding="utf-8"))["types"]
+        self.assertEqual(self.srv.TYPE_NAMES, {v["id"]: name for name, v in table.items()})
+        self.assertEqual((len(self.srv.TYPE_NAMES), self.srv.TYPE_NAMES[28]), (55, "Electronic Article"))
+        self.assertEqual(self.srv.library_info()["entry_types_named"], 55)
+        con = sqlite3.connect(self.lib)
+        con.create_function("EN_MAKE_SORT_KEY", 3, lambda v, c, m: v or "")
+        con.create_collation("ENCIN_Base", lambda a, b: (a > b) - (a < b))
+        try:
+            for number, name in [(28, "Electronic Article"), (49, "Electronic Book Section"), (999, None)]:
+                con.execute("update refs set reference_type=? where id=3", (number,))
+                con.commit()
+                self.assertEqual(self.srv.get_reference(3)["reference_type_name"], name)
+                hit = self.srv.search_references("Lapse rates")[0]
+                self.assertEqual((hit["reference_type"], hit["reference_type_name"]), (number, name))
+        finally:
+            con.execute("update refs set reference_type=0 where id=3")
+            con.commit()
+            con.close()
+
+    def test_a_missing_type_table_gives_no_names_and_library_info_says_so(self):
+        self.assertEqual(self.srv.type_names(Path(self.tmp.name) / "none.json"), {})
+        with mock.patch.object(self.srv, "TYPE_NAMES", {}):
+            self.assertIn("cannot be read", self.srv.library_info()["entry_types_named"])
+            self.assertIsNone(self.srv.get_reference(1)["reference_type_name"])
 
     def test_no_pdf_keeps_only_entries_without_a_linked_file(self):
         self.assertEqual([h["id"] for h in self.srv.search_references(no_pdf=True)], [3])

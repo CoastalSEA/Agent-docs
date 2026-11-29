@@ -113,7 +113,11 @@ class Guards(Base):
             el.update_refs(self.lib, self.root, {1: {"trash_state": 1}})
 
     def test_an_entry_type_not_in_use_needs_to_be_allowed(self):
-        with self.assertRaisesRegex(el.LibraryError, "entry type 5"):
+        self.assertEqual((el.type_label(28), el.type_label(999)), ("Electronic Article", "name not known"))
+        self.assertIn("\tBook Section", self.cli("types", "--lib", str(self.enl)).stdout)
+        with mock.patch.object(el, "TYPES_FILE", Path(self.tmp.name) / "none.json"):
+            self.assertEqual(el.type_label(28), "name not known")
+        with self.assertRaisesRegex(el.LibraryError, r"entry type 5 \(Newspaper Article\)"):
             el.update_refs(self.lib, self.root, {1: {"reference_type": 5}})
         el.update_refs(self.lib, self.root, {1: {"reference_type": 5}}, allow_types=[5])
         self.assertEqual(rows(self.enl, "select reference_type from refs where id=1")[0][0], 5)

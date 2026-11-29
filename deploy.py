@@ -71,7 +71,7 @@ import sysconfig
 from datetime import date, datetime
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 REPO = Path(__file__).resolve().parent
 
 # (source file, repository copy): the first file is the master.

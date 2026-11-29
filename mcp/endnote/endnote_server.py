@@ -30,6 +30,10 @@ Changed: 2026-11-28. ENDNOTE_PROJECT_LIBRARY=1: one registration serves the proj
          whichever project the session is in, from sources/references/library.json; a session
          outside a project gets a "no project library" error from every tool.
          Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }281126$
+Changed: 2026-11-29. The names of all entry types come from
+         skills/library-metadata/endnote_types.json; search_references returns them too, and
+         library_info says how many were read.
+         Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }291126$
 
 Every database connection opens the .enl file with SQLite's mode=ro URI flag,
 so a write attempt fails at the driver level rather than relying on this code
@@ -70,10 +74,21 @@ REF_FIELDS = [
 REF_COLUMNS = {"doi": "electronic_resource_number"}
 REF_FIELDS.append("doi")
 
-# Entry type names for the internal integers, as observed in a project library of EndNote 20 on 211126
-# (one entry of each kind checked). The integers differ from those of EndNote XML export. Other integers
-# are returned without a name.
-TYPE_NAMES = {0: "Journal Article", 1: "Book", 2: "Thesis", 7: "Book Section", 10: "Report"}
+# Entry type names for the internal integers, from the table that the library-metadata skill writes with. The
+# integers differ from those of EndNote XML export. An integer that is not in the table has no name.
+TYPES_FILE = Path(__file__).resolve().parents[2] / "skills" / "library-metadata" / "endnote_types.json"
+
+
+def type_names(path=TYPES_FILE) -> dict[int, str]:
+    """{integer: type name}; empty when the table cannot be read (library_info then says so)."""
+    try:
+        table = json.loads(Path(path).read_text(encoding="utf-8"))["types"]
+        return {int(v["id"]): name for name, v in table.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+TYPE_NAMES = type_names()
 
 mcp = MCPServer("endnote")
 
@@ -148,7 +163,12 @@ def _keywords(value: str) -> list[str]:
 
 @mcp.tool()
 def library_info() -> dict:
-    """Which library this server reads: the mode, the library path, and the project folder in project mode."""
+    """Which library this server reads: the mode, the library path, the project folder in project mode, and how
+    many entry types it can name."""
+    return {**_library_info(), "entry_types_named": len(TYPE_NAMES) or f"none: {TYPES_FILE} cannot be read"}
+
+
+def _library_info() -> dict:
     if LIBRARY_PATH:
         return {"mode": "fixed path", "library": LIBRARY_PATH}
     start = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -163,7 +183,7 @@ def search_references(query: str = "", limit: int = 20, keyword: str = "",
                       include_trash: bool = False, no_pdf: bool = False) -> list[dict]:
     """Search title, author, abstract, and keywords for a substring (an empty query matches every entry).
     keyword keeps only entries holding that exact keyword (for example read:full). no_pdf keeps only
-    entries with no linked file. Entries in the trash are left out unless include_trash is set. Read-only."""
+    entries with no linked file. Each result has its entry type (integer and name). Entries in the trash are left out unless include_trash is set. Read-only."""
     try:
         con = _ro_connect(_library())
     except LibraryUnavailable as exc:
@@ -176,7 +196,7 @@ def search_references(query: str = "", limit: int = 20, keyword: str = "",
             trash += "not exists (select 1 from file_res f where f.refs_id = refs.id) and "
         cur.execute(
             "select id, author, year, title, substr(abstract, 1, 300) as abstract_preview, url, "
-            "electronic_resource_number as doi, keywords, trash_state "
+            "electronic_resource_number as doi, keywords, reference_type, trash_state "
             f"from refs where {trash}(title like ? or author like ? or abstract like ? or keywords like ?) "
             "order by year desc",
             (like, like, like, like),
@@ -188,6 +208,7 @@ def search_references(query: str = "", limit: int = 20, keyword: str = "",
             if keyword and keyword.strip() not in _keywords(rec["keywords"]):
                 continue
             rec.pop("keywords")
+            rec["reference_type_name"] = TYPE_NAMES.get(rec["reference_type"])
             if not include_trash:
                 rec.pop("trash_state")
             out.append(rec)

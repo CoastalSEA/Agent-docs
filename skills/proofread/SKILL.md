@@ -10,7 +10,7 @@ background: true
 
 Produces a reviewed copy of a Word (`.docx`) manuscript, saved alongside the original as `<name> - proofread.docx`. The original is never opened for writing: a hard boundary on this machine. All feedback lands in the copy as either a **Track Changes** edit or a **Comment**, per "What goes where"; nothing is a plain-text report.
 
-This skill is scoped to writing quality and document mechanics. It does **not** check whether a citation is accurate or fabricated, or whether a cited source supports its claim: that is the separate `citation-check` skill. Say so once in the summary and do not attempt any part of it.
+This skill is scoped to writing quality and document mechanics. It does **not** check whether a citation is accurate or fabricated, or whether a cited source supports its claim: that is the separate `citation-check` skill. Summary line 7 says so. Do not attempt any part of it.
 
 If the invocation does not say which part of the manuscript to check, ask rather than guess scope (whole document or a named section). Do not default silently to the whole document: a full spelling and grammar pass, a close read for flow, and the citation and figure checks all scale with length. State the agreed scope plainly in the summary.
 
@@ -97,13 +97,13 @@ This reuses the EndNote cite-while-write parsing of `citation-check` (`ADDIN EN.
 4. Flag any in-text citation, field or plain text, whose surname and year match no References entry.
 5. Flag any References entry that no in-text citation matches (an orphan). This was requested explicitly and is distinct from `citation-check`'s remit.
 
-This check is about internal consistency only: does every citation have an entry, and does every entry have a citation. It does not verify that an entry is accurate or that a citation is used correctly. Point to `citation-check` for that, once, in the summary.
+This check is about internal consistency only: does every citation have an entry, and does every entry have a citation. It does not verify that an entry is accurate or that a citation is used correctly. Summary line 7 points to `citation-check` for that.
 
 ## Deliverables
 
 `<original-name> - proofread.docx`, saved in the same folder as the original manuscript (not the `outputs/` convention: this document is meant to be opened in Word, not read as a task-output report). If that path already exists, do not overwrite it silently, because a prior run's revisions and comments are real work. Rename the existing file to `<original-name> - proofread (previous run).docx` before writing the new output, and say so in the summary so the user can check whether the earlier findings need keeping or merging.
 
-Give a short summary in the chat response, not inside the document: the document's comments are for substantive editorial feedback only, not a report on the run. Use these seven lines, in this order, and write "none" or "not run" rather than leaving one out:
+Give a short summary in the chat response, not inside the document: the document's comments are for substantive editorial feedback only, not a report on the run. It is a numbered list of these seven lines, in this order, each starting with its number and label. Write "none" or "not run" rather than leaving one out, and put anything else after line 7. Before you send the reply, check that lines 1 to 7 are all there:
 
 1. Scope.
 2. Track Changes edits: the count, and what changed.
@@ -111,7 +111,7 @@ Give a short summary in the chat response, not inside the document: the document
 4. Journal guidelines: the URLs fetched and what each returned (including a blocked fetch or a stale-versus-live discrepancy), or "no journal named".
 5. Figure, table and citation-matching issues: unresolved cross-references, captions that nothing refers to, citations with no References entry, entries that nothing cites, or "none".
 6. Verification: the validator (ran and passed, or not run and why), the Word check, any warning from `check_docx_skill.py`, and any other check that did not run and why.
-7. Out of scope: citation source-verification is not done here; use `citation-check`.
+7. Out of scope, always in these words, also when the document has no citations: "Citation accuracy was not checked; use `citation-check` for that."
 
 ## Checks
 
