@@ -17,7 +17,7 @@ Thank you for helping. This repository is a set of rules, skills, scripts and te
    python -m unittest discover -s tests
    ```
 
-   They use only the standard library, make no model calls and do not touch `~/.claude`. `tests/README.md` says what each file covers. Add a test for a new behaviour, and one that fails for each new check.
+   They use only the standard library, except the EndNote server and PDF tests, which are skipped without the packages in `tests/requirements-ci.txt` (CI installs them, and fails if those tests are skipped). They make no model calls and do not touch `~/.claude`. `tests/README.md` says what each file covers. Add a test for a new behaviour, and one that fails for each new check.
 3. Keep shared files free of text that belongs to one person or machine (user names, home folders, e-mail addresses, personal library paths). `tests/test_framework.py` checks for this.
 4. For a new or edited skill, follow `prompts/new-skill-workflow.md` and run `python skills/check_frontmatter.py skills/<name>/SKILL.md`. It must print `OK`. Keep the description to one line of 350 characters or fewer. The fixtures in `tests/skills/` run a skill in a headless Claude Code session and make model calls, so you do not need to run them. Say in the pull request if you did.
 5. For a new script, add a `VERSION` line and `--version`, a section in `scripts/README.md` and tests in `tests/test_scripts.py`.

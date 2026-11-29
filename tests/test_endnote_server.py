@@ -2,13 +2,14 @@ r"""Tests of mcp/endnote/endnote_server.py on the synthetic library of tests/end
 
 Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }211126$
 
-The server needs the packages mcp and pypdf; the tests are skipped when they are not importable (as in CI).
-The tool functions are called directly; no MCP session is started.
+The server needs the packages mcp and pypdf; the tests are skipped when they are not importable, except in CI, where a skip fails the run (run_ci.py).
+Most tests call the tool functions directly; StartedServer starts the server and calls its tools with an MCP client.
 """
 import importlib.util
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,18 @@ import endnote_fixture as fx  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 SERVER = REPO / "mcp" / "endnote" / "endnote_server.py"
-HAVE = importlib.util.find_spec("mcp") is not None and importlib.util.find_spec("pypdf") is not None
+
+
+def have_packages():
+    """True when mcp and pypdf can be imported. Run from the repository root without the package mcp, the name mcp
+    finds the repository folder mcp/, so a module inside the package is looked for."""
+    try:
+        return bool(importlib.util.find_spec("mcp.server.mcpserver") and importlib.util.find_spec("pypdf"))
+    except ModuleNotFoundError:
+        return False
+
+
+HAVE = have_packages()
 
 
 @unittest.skipUnless(HAVE, "the server packages mcp and pypdf are not importable")
@@ -166,6 +178,62 @@ class ProjectMode(unittest.TestCase):
             self.json.write_text(bad, encoding="utf-8")
             self.assertIn("error", self.srv.library_info(), bad)
             self.assertIn("error", self.srv.search_references("Heat")[0], bad)
+
+
+@unittest.skipUnless(HAVE, "the server packages mcp and pypdf are not importable")
+class StartedServer(unittest.TestCase):
+    """The server started as a separate process and used by an MCP client, as Claude Code does."""
+
+    def talk(self, tmp, calls, **settings):
+        """(tool names, [result of each call]) from a server started with the given environment variables."""
+        import asyncio
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        names = ("ENDNOTE_LIBRARY_PATH", "ENDNOTE_PROJECT_LIBRARY", "CLAUDE_PROJECT_DIR")
+        env = {**{k: v for k, v in os.environ.items() if k not in names}, **settings}
+        server = StdioServerParameters(command=sys.executable, args=[str(SERVER)], env=env, cwd=str(tmp))
+
+        async def session():
+            async with stdio_client(server) as (read, write), ClientSession(read, write) as client:
+                await client.initialize()
+                tools = [t.name for t in (await client.list_tools()).tools]
+                return tools, [await client.call_tool(name, args) for name, args in calls]
+        tools, results = asyncio.run(asyncio.wait_for(session(), 90))
+        for r in results:
+            self.assertFalse(r.is_error, r.content)
+        return tools, ["".join(c.text for c in r.content) for r in results]
+
+    def test_a_client_can_list_and_call_the_tools(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            lib = fx.make_library(Path(tmp))
+            tools, (found, text) = self.talk(tmp, [("search_references", {"query": "Heat transport"}),
+                                                   ("read_linked_file_text", {"ref_id": 1})],
+                                             ENDNOTE_LIBRARY_PATH=str(lib))
+        self.assertLessEqual({"library_info", "search_references", "search_by_file_name", "get_reference",
+                              "list_linked_files", "read_linked_file_text"}, set(tools))
+        self.assertIn("Journal Article", found)
+        self.assertIn("Ann Alpha and Carl Beta", text)
+
+    def test_a_started_server_finds_the_project_library_from_claude_project_dir(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            project, other = Path(tmp) / "proj", Path(tmp) / "other"
+            fx.make_library(project)
+            (project / "sources" / "references" / "library.json").write_text('{"library": "Test Library.enl"}', encoding="utf-8")
+            (project / "sub").mkdir()
+            other.mkdir()
+            for folder, text in ((project / "sub", "Test Library.enl"), (other, "No project library")):
+                _, (info,) = self.talk(tmp, [("library_info", {})], ENDNOTE_PROJECT_LIBRARY="1", CLAUDE_PROJECT_DIR=str(folder))
+                self.assertIn(text, info)
+
+
+class PackageCheck(unittest.TestCase):
+    def test_the_repository_folder_mcp_is_not_taken_for_the_package(self):
+        code = ("import sys; "
+                f"sys.path[:0] = [{str(REPO)!r}, {str(REPO / 'tests')!r}]; import importlib.util as u; "
+                "assert u.find_spec('mcp') is not None; import test_endnote_server as t; print(t.HAVE)")
+        r = subprocess.run([sys.executable, "-E", "-S", "-c", code],      # without installed packages
+                           capture_output=True, text=True)
+        self.assertEqual((r.stdout.strip(), r.returncode), ("False", 0), r.stderr)
 
 
 if __name__ == "__main__":

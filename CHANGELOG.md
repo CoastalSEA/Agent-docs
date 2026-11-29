@@ -2,6 +2,10 @@
 
 Each release is an annotated git tag. A beta has a tag only, with no GitHub release page.
 
+## Unreleased
+
+- **CI** installs `mcp` and `pypdf` (`tests/requirements-ci.txt`) and fetches the full history. `tests/run_ci.py` fails the run when a test of the EndNote tools or of reading PDFs is skipped. New tests start the EndNote server and call its tools with an MCP client. Without the package `mcp`, the server tests are skipped, also when they are run from the repository root, where the folder `mcp/` was taken for the package.
+
 ## v1.0.0-beta.3
 
 A project EndNote library can now serve as the project's store of PDFs: the agent can download, load and attach PDFs, add sources of any of the 55 EndNote types (by DOI, from a folder of supplied PDFs or from an `.enw` file) and edit keywords, while independent libraries stay read only. One EndNote server registration now serves every project library and names all 55 types, and changes to a library are checked, written as whole batches and protected by smaller, automatically pruned backups.
@@ -35,6 +39,7 @@ A project EndNote library can now serve as the project's store of PDFs: the agen
 ### Tested
 
 - 500 unit tests pass on Windows with Python 3.14. CI runs them on Windows, macOS and Linux with Python 3.12 when `main` is pushed.
+- Added after the release: the CI run of this version (46262503685) passed with 479 tests passed and 21 skipped on each system. CI did not install `mcp` or `pypdf`, so it skipped all 12 tests of the EndNote server and 8 tests that read PDFs; one more needs an older commit. Those 21 tests had passed on Windows only.
 - On copies of a test library in EndNote 2025.4.1: attached PDFs, term lists, keyword edits, the field labels of nine entry types, and the PDF search after a restore. The skill passed fresh-session tests on Windows. Later changes to its text (Delete Term, PDF index mismatches) were not retested in a session. The server was checked in live sessions in two projects and in a folder without a library.
 - Only the types that were checked in EndNote have confirmed labels. Check the first entry of any other type in EndNote, and measure the table again with `calibrate_types.py` for another EndNote version.
 - `proofread` with the current Anthropic `docx` scripts: in the first runs (9 of 10 and 13 of 14 checks) both replies left out that citation accuracy is not checked. After the summary rules were made stricter, one run of each fixture passed (10 of 10 and 14 of 14). Both replies made the statement, but did not use the numbered layout or the set wording, which the fixtures do not check, so the change is not shown to be the reason. Auto mode refused the skill's own Word check in all four runs, and the replies said so; the test runner opened each file in Word without an error.

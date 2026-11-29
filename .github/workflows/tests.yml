@@ -18,15 +18,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # one test compares the scripts with an older commit
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Install the packages of the EndNote and PDF tests
+        run: python -m pip install -r tests/requirements-ci.txt
       - name: Show versions
         run: |
           python --version
           git --version
+          python -m pip list
       - name: Run tests
-        run: python -m unittest discover -s tests -v
+        run: python tests/run_ci.py
       - name: Install into a scratch folder (init, apply, hooks, doctor)
         shell: bash
         run: |
