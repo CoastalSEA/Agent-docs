@@ -49,6 +49,11 @@ class Server(unittest.TestCase):
         self.assertEqual(self.srv.search_references(keyword="read:f"), [])
         self.assertEqual([h["id"] for h in self.srv.search_references(keyword="*Ocean")], [1])
 
+    def test_no_pdf_keeps_only_entries_without_a_linked_file(self):
+        self.assertEqual([h["id"] for h in self.srv.search_references(no_pdf=True)], [3])
+        self.assertEqual(sorted(h["id"] for h in self.srv.search_references(no_pdf=True, include_trash=True)), [3, 4])
+        self.assertEqual(self.srv.search_references("Heat transport", no_pdf=True), [])
+
     def test_get_reference_gives_the_type_name_files_and_trash_flag(self):
         rec = self.srv.get_reference(2)
         self.assertEqual((rec["reference_type"], rec["reference_type_name"]), (7, "Book Section"))

@@ -68,6 +68,12 @@ class Reading(Base):
         self.assertEqual(r.stdout.strip(), "")
 
 
+    def test_list_no_pdf_shows_only_entries_without_a_linked_file(self):
+        r = self.cli("list", "--lib", str(self.enl), "--no-pdf")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([ln.split("\t")[0] for ln in r.stdout.strip().splitlines()], ["3"])
+
+
 class Guards(Base):
     def test_a_library_outside_sources_references_is_refused(self):
         other = Path(self.tmp.name) / "elsewhere"
@@ -261,6 +267,106 @@ class CommandLine(Base):
         r = self.cli("info")
         self.assertEqual(r.returncode, 2)
         self.assertIn("library.json", r.stderr)
+
+
+class KeywordEdits(Base):
+    """untag and retag (edit_keywords): dry run by default, prefixes, whole-batch refusal, order kept."""
+    P = ["read:", "proj:"]
+
+    def setUp(self):
+        super().setUp()
+        self.logs = self.root / "logs"
+        el.update_refs(self.lib, self.root, {2: {"keywords": "*Ocean\rread:none\rproj:ocean\rproj:no-pdf"},
+                                             3: {"keywords": "proj:no-pdf\r*read:partial"}})
+        self.digests = (el._digest(self.enl), el._digest(self.sdb))
+
+    def kw(self, rid):
+        return rows(self.enl, "select keywords from refs where id=?", (rid,))[0][0]
+
+    def edit(self, rws, apply=True, **kw):
+        args = dict(prefixes=self.P, log_dir=self.logs, source="reading records R1")
+        args.update(kw)
+        return el.edit_keywords(self.lib, self.root, rws, args["prefixes"], args["log_dir"], args["source"], apply)
+
+    def test_a_dry_run_writes_nothing_and_shows_the_change(self):
+        plan = self.edit([{"id": 2, "remove": "proj:no-pdf"}], apply=False)
+        self.assertEqual(plan, {2: ("*Ocean\rread:none\rproj:ocean\rproj:no-pdf", "*Ocean\rread:none\rproj:ocean")})
+        self.assertEqual((el._digest(self.enl), el._digest(self.sdb)), self.digests)
+
+    def test_untag_removes_only_the_named_keyword_and_keeps_the_order(self):
+        self.edit([{"id": 2, "remove": "proj:no-pdf"}, {"id": 3, "remove": "proj:no-pdf"}])
+        self.assertEqual(self.kw(2), "*Ocean\rread:none\rproj:ocean")
+        self.assertEqual(self.kw(3), "*read:partial")
+        for p in (self.enl, self.sdb):
+            self.assertEqual(rows(p, "select keywords from refs where id=2")[0][0], "*Ocean\rread:none\rproj:ocean")
+        self.assertEqual(el.check(self.lib), "ok")
+
+    def test_retag_replaces_in_place_or_only_removes_when_new_is_there(self):
+        self.edit([{"id": 2, "old": "read:none", "new": "read:full"}, {"id": 3, "old": "proj:no-pdf", "new": "read:partial"}])
+        self.assertEqual(self.kw(2), "*Ocean\rread:full\rproj:ocean\rproj:no-pdf")
+        self.assertEqual(self.kw(3), "*read:partial")                 # new was there (with '*'): old only removed
+
+    def test_a_leading_star_is_matched_and_every_copy_removed(self):
+        el.update_refs(self.lib, self.root, {3: {"keywords": "proj:no-pdf\r*read:partial\rread:partial"}})
+        self.edit([{"id": 3, "remove": "read:partial"}])
+        self.assertEqual(self.kw(3), "proj:no-pdf")
+
+    def test_refusals_write_nothing_and_list_every_failure(self):
+        cases = [
+            ([{"id": 2, "remove": "Ocean"}], "outside the prefixes"),
+            ([{"id": 2, "old": "read:none", "new": "topic:x"}], "outside the prefixes"),
+            ([{"id": 2, "remove": "proj:absent"}], "does not hold 'proj:absent'"),
+            ([{"id": 99, "remove": "proj:no-pdf"}], "no entry 99"),
+            ([{"id": 4, "remove": "proj:no-pdf"}], "in the trash"),
+            ([{"id": 2, "old": "read:none", "new": "read:partial"}, {"id": 2, "old": "read:partial", "new": "read:full"}],
+             "chain"),
+        ]
+        for rws, msg in cases:
+            with self.assertRaisesRegex(el.LibraryError, msg):
+                self.edit(rws)
+        with self.assertRaises(el.LibraryError) as cm:                # one bad row in a good batch: all reported
+            self.edit([{"id": 2, "remove": "proj:no-pdf"}, {"id": 3, "remove": "proj:absent"}, {"id": 99, "remove": "read:x"}])
+        self.assertIn("row 3", str(cm.exception))
+        self.assertIn("row 4", str(cm.exception))
+        with self.assertRaisesRegex(el.LibraryError, "needs --source"):
+            self.edit([{"id": 2, "remove": "proj:no-pdf"}], source="")
+        with self.assertRaisesRegex(el.LibraryError, "needs --log"):
+            self.edit([{"id": 2, "remove": "proj:no-pdf"}], log_dir=None)
+        self.assertEqual((el._digest(self.enl), el._digest(self.sdb)), self.digests)
+
+    def test_the_backup_restores_the_state_before_and_the_log_has_before_and_after(self):
+        self.edit([{"id": 2, "remove": "proj:no-pdf"}])
+        with open(self.logs / "changes.csv", encoding="utf-8-sig") as fh:
+            log = [r for r in csv.DictReader(fh) if r["action"] == "untag"]
+        self.assertEqual((log[0]["before"], log[0]["after"]), ("*Ocean | read:none | proj:ocean | proj:no-pdf",
+                                                               "*Ocean | read:none | proj:ocean"))
+        self.assertEqual(log[0]["source"], "reading records R1")
+        newest = sorted(el.backup_root(self.lib).iterdir(), key=el._backup_order)[-1]
+        el.restore(self.lib, self.root, newest.name)
+        self.assertEqual(self.kw(2), "*Ocean\rread:none\rproj:ocean\rproj:no-pdf")
+        self.assertEqual(el.check(self.lib), "ok")
+
+    def test_update_still_refuses_to_remove_keywords(self):
+        with self.assertRaisesRegex(el.LibraryError, "only with untag or retag"):
+            el.update_refs(self.lib, self.root, {2: {"keywords": "*Ocean"}})
+
+    def test_the_command_line_is_a_dry_run_until_apply(self):
+        f = Path(self.tmp.name) / "r.csv"
+        f.write_text("id,old,new\n2,read:none,read:full\n", encoding="utf-8")
+        common = ["--lib", str(self.enl), "--csv", str(f), "--prefixes", "read:", "--log", "logs", "--source", "R1"]
+        r = self.cli("retag", *common)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("dry run, nothing written", r.stdout)
+        self.assertEqual((el._digest(self.enl), el._digest(self.sdb)), self.digests)
+        r = self.cli("retag", *common, "--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("entries changed: 1", r.stdout)
+        self.assertIn("read:full", self.kw(2))
+        u = Path(self.tmp.name) / "u.csv"
+        u.write_text("id,keywords\n2,proj:no-pdf\n", encoding="utf-8")
+        r = self.cli("untag", "--lib", str(self.enl), "--csv", str(u), "--prefixes", "proj:", "--log", "logs")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("needs --source", r.stderr)
 
 
 class Batches(Base):

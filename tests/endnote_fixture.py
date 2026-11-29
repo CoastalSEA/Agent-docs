@@ -15,7 +15,12 @@ from pathlib import Path
 
 COLUMNS = ("reference_type", "author", "year", "title", "secondary_title", "volume", "number", "pages", "publisher",
            "keywords", "abstract", "notes", "url", "electronic_resource_number", "accession_number", "database_provider",
-           "place_published", "date", "secondary_author", "isbn")
+           "place_published", "date", "secondary_author", "isbn",
+           "label", "language", "translated_author", "call_number", "alternate_title", "translated_title",
+           "tertiary_title", "tertiary_author", "custom_1", "custom_2", "custom_3", "custom_4", "custom_5", "custom_6",
+           "custom_7", "number_of_volumes", "edition", "type_of_work", "subsidiary_author", "short_title", "section",
+           "original_publication", "reprint_edition", "reviewed_item", "author_address", "caption", "research_notes",
+           "access_date", "name_of_database")
 
 DDL = [
     "CREATE TABLE refs(id INTEGER PRIMARY KEY AUTOINCREMENT,trash_state INTEGER NOT NULL DEFAULT 0,"

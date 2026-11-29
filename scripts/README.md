@@ -224,7 +224,7 @@ Without `--lib`, the library comes from `<root>/sources/references/library.json`
 | Command | What it does |
 |---|---|
 | `info` | Active entries, entries in the trash, the lock state and journal mode of both files, the check, and the number and size of backups |
-| `list [--keyword K]` | Active entries: id, year, first author, title. `K` is an exact keyword, for example `read:full` |
+| `list [--keyword K] [--no-pdf]` | Active entries: id, year, first author, title. `K` is an exact keyword, for example `read:full`; `--no-pdf` keeps entries with no linked file |
 | `types` | The entry type integers in use, with a count and one example title each. Use it to map type names to integers for a library |
 | `check` | Integrity of the tables the helper writes, in both files, and whether the two files agree |
 | `backup` | Copies the `.enl` file and `Data/sdb/` to `library-backups/<name>/<DDMMYY-HHMMSS>/` beside the library |
@@ -233,10 +233,13 @@ Without `--lib`, the library comes from `<root>/sources/references/library.json`
 | `add --json F [--pdf P]` | `F` holds `{"<column>": value}`; the PDF is copied into `Data/PDF/<ten digits>/` |
 | `attach --json F` | `F` holds `{"<id>": "<PDF path>"}`; each PDF is copied and linked to that active entry at its next file position. A linked PDF is never replaced |
 | `tag --csv F --prefixes P` | `F` has the columns `id` and `keywords` (separated by `; `); every keyword must start with a prefix in `P`, for example `read:,proj:`. Keywords already present are kept |
+| `untag --csv F --prefixes P` | `F` has the columns `id` and `keywords` (separated by `; `): every occurrence of each is removed. A dry run unless `--apply` |
+| `retag --csv F --prefixes P` | `F` has the columns `id`, `old` and `new`: `old` is replaced by `new` in its place, or only removed when `new` is there already. A dry run unless `--apply` |
 
 - Write commands take `--source TEXT` (logged with each change), `--log FOLDER` (appends each change to `FOLDER/changes.csv`: time, library, action, entry, field, before, after, source) and `--allow-type N` (an entry type not yet in use in the library; give it only with evidence of its meaning). `update`, `add`, `attach` and `tag` take `--baseline`: the first write of a task marks its backup as the task baseline.
 - Before each write the library must open for reading. EndNote locks the file while the library is open, so a locked library is refused with a message naming EndNote. The helper does not retry; the `library-metadata` skill asks the user to close the library and checks once more.
 - Each write makes a backup, then writes the `.enl` file and `Data/sdb/sdb.eni` in one transaction, with the integrity check before the commit. On a failure both files are rolled back, or restored from the backup if either differs from it, and a PDF folder made by the failed call is removed. In Python, `write_batch` adds entries and attaches PDFs in one transaction with one backup; one bad row refuses the whole batch.
+- `untag` and `retag` need `--source` and `--log`. Every keyword removed or added must start with a prefix in `P`; keywords are matched whole, ignoring a leading `*`. A row with an entry not active, a keyword not present, a keyword outside the prefixes or a chain of replacements (A to B, then B to C) refuses the whole batch, and every failure is listed. `update` still refuses to remove a keyword.
 - No command deletes an entry or a PDF, or writes `trash_state`. Editable columns are listed in `EDITABLE` in the script.
 - The term lists and the PDF index of EndNote are not updated. New authors, journals and keywords appear in the term lists after Library, Define Term Lists, select the list, Update List, All References ([EndNote help](https://docs.endnote.com/docs/endnote/2025/v1/windows/en/content/06termlists/manually_updating_trmlsts.htm)). Update List only adds terms. Recover Library is not the remedy: it makes a recovered copy without term lists. Field searches are correct at once. EndNote's PDF search reads its own index (`Data/sdb/pdb.eni`), which the helper does not write and EndNote does not update by itself, so it misses words in PDFs that are not indexed. Agents read the PDF text directly.
 - An update writes, stamps and logs only the values that differ from the library; an update with no change at all makes no backup. `log_rows` (Python only) appends rows, such as a per-entry check result, to `changes.csv` without writing the library.

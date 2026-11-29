@@ -13,12 +13,18 @@ Each release is an annotated git tag. A beta has a tag only, with no GitHub rele
 - `add.py`, `attach.py` and `endnote_lib.write_batch` check every row first, then write the whole batch in one transaction with one backup. One bad row refuses the batch.
 - Backups of a project library: after a write that passes `check`, the 5 most recent and the latest baseline are kept (`--baseline` marks the first write of a task), and older dated backups are removed. **The first write after upgrading removes the older dated backups of each project library.** Other folders in `library-backups/` are left alone.
 - The term list advice is now EndNote's Update List, with the help page cited; Recover Library made a copy without term lists. The message for a disagreement between the two library files no longer names an EndNote command.
+- **Entry types.** `add.py` gives each record the EndNote type of its record type: reports, theses, books, edited books, datasets and standards; published conference papers as Conference Proceedings and preprints as Electronic Article. Before, it wrote reports, conference papers and preprints as Journal Articles. DataCite "text" records are held back unless the list names a type (new `type` column). The numbers come from `endnote_types.json`, measured by the new `calibrate_types.py` on EndNote 2025.4.1 (build 20759); `--types` is optional. `apply.py` changes the type of an entry only when it is a Journal Article. The series of a standard is not written, because EndNote shows that field as Section Title; the log says so.
+- **`load_enw.py`** loads an EndNote Import (`.enw`) file, also without DOIs. **`check_types.py`** lists Journal Article entries whose DOI record is of another type, and changes nothing.
+- A service that answers with an error (for example 429) is reported as an error, not taken as "no record".
+- Each PDF of a batch has its own temporary folder (`add.py`, `attach.py`): two papers with the same shortened file name could be given the same PDF in `add.py` 1.2 and `attach.py` 1.0.
+- `endnote_lib.py untag` and `retag` remove or replace keywords: a dry run unless `--apply`, prefixes, `--source` and `--log` required, and one failed row refuses the batch. The `library-metadata` skill moves an entry to a deeper reading depth from the reading records without asking; any other removal needs the user's agreement. `proj:no-pdf` is retired in favour of the attachments.
+- `endnote_lib.py list --no-pdf` and the server's `search_references(no_pdf=True)` list entries with no linked file.
 - When the library is open in EndNote, the `library-metadata` skill asks the user to close it and checks once more, instead of stopping.
 - **One registration for every project library.** A project names its library in `sources/references/library.json` (library, log folder, keyword prefixes), which `project.py init --library` writes. `endnote-project` is registered once at user scope with `ENDNOTE_PROJECT_LIBRARY=1` and serves the library of whichever project the session is in; a new `library_info` tool names it. `endnote_lib.py` takes `--lib`, `--log` and `--prefixes` from the same file. The `endnote` registration of the independent library is unchanged.
 
 ### Script versions
 
-`endnote_lib` 1.2, `add` 1.2, `libmeta` 1.2, `ocr_pdf` 1.1, `attach` 1.0, `import_pdfs` 1.0, `project` 1.5.
+`endnote_lib` 1.3, `add` 1.3, `apply` 1.2, `libmeta` 1.3, `ocr_pdf` 1.1, `attach` 1.1, `import_pdfs` 1.1, `load_enw` 1.0, `check_types` 1.0, `calibrate_types` 1.0, `project` 1.5.
 
 ### Upgrading
 

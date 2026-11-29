@@ -8,6 +8,7 @@ reaches the network. Tests that read PDF text need pypdf or pymupdf and are skip
 import contextlib
 import csv
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -33,6 +34,8 @@ def load(name):
 
 apply_mod, add_mod, lookup_mod = load("apply"), load("add"), load("lookup")
 attach_mod, import_mod = load("attach"), load("import_pdfs")
+enw_mod, check_mod = load("load_enw"), load("check_types")
+calib = load("calibrate_types")
 HAVE_PDF = bool(importlib.util.find_spec("pypdf") or importlib.util.find_spec("pymupdf"))
 FILLER = ["The quick brown fox jumps over the lazy dog near the river bank today."] * 12
 SICI = "10.1175/1520-0442(1993)006<0886:ETBOAA>2.0.CO;2"
@@ -130,15 +133,52 @@ class Matching(unittest.TestCase):
         self.assertIn("This is the author-accepted manuscript Futures literacy through narrative", q)
         self.assertLessEqual(len(q), import_mod.MAX_QUERIES)
 
-    def test_entry_type_and_type_check(self):
-        self.assertEqual(lm.entry_type("book-chapter", TYPES), 7)
-        self.assertEqual(lm.entry_type("journal-article", TYPES), 0)
-        with self.assertRaises(SystemExit):
-            lm.entry_type("book-chapter", {"journal-article": 0})
-        self.assertFalse(lm.needs_type_check("journal-article"))
-        self.assertTrue(lm.needs_type_check("dataset"))
-        self.assertTrue(lm.needs_type_check("book"))
-        self.assertTrue(lm.needs_type_check("peer-review"))
+    def test_record_types_map_to_endnote_types(self):
+        for rt, name in (("journal-article", "Journal Article"), ("proceedings-article", "Conference Proceedings"),
+                         ("preprint (arXiv)", "Electronic Article"), ("report", "Report"), ("dissertation", "Thesis"),
+                         ("book", "Book"), ("edited-book", "Edited Book"), ("dataset", "Dataset"),
+                         ("standard", "Standard"), ("book-chapter", "Book Section")):
+            self.assertEqual(lm.type_name(rt), (name, ""))
+        self.assertIsNone(lm.type_name("text")[0])
+        self.assertEqual(lm.type_name("text", "Report")[0], "Report")
+        self.assertIsNone(lm.type_name("report", "Conference Proceeding")[0])     # EndNote would make it a Book
+        self.assertIsNone(lm.type_name("peer-review", "Report")[0])               # held back in any case
+        self.assertTrue(all(n in lm.type_table()["types"] for n in lm.RECORD_TYPES.values()))
+
+    def test_the_numbers_come_from_the_table_and_a_different_library_number_is_an_error(self):
+        self.assertEqual([lm.entry_type(n) for n in ("Journal Article", "Conference Proceedings", "Electronic Book Section")],
+                         [0, 3, 49])
+        self.assertEqual(lm.entry_type("Book Section", TYPES), 7)
+        with self.assertRaisesRegex(ValueError, "settle this first"):
+            lm.entry_type("Book Section", {"book-chapter": 8})
+
+    def test_every_column_of_the_tag_table_may_be_written(self):
+        self.assertEqual(set(lm.type_table()["columns"].values()) - set(lm.load_helper().EDITABLE), set())
+
+    def test_crossref_fields_of_the_new_types(self):
+        base = {"DOI": "10.9999/x", "title": ["T"], "issued": {"date-parts": [[2020]]}, "publisher": "Depositor"}
+        person = [{"family": "Rho", "given": "Di"}]
+        t = lm.fields_from_crossref({**base, "type": "dissertation", "author": person, "degree": ["PhD"],
+                                     "institution": [{"name": "Test University", "department": ["Physics"]}]})
+        self.assertEqual((t["publisher"], t["secondary_title"], t["type_of_work"]), ("Test University", "Physics", "PhD"))
+        r = lm.fields_from_crossref({**base, "type": "report", "institution": [{"name": "Test Agency"}]})
+        self.assertEqual((r["author"], r["publisher"]), ("Test Agency,", "Test Agency"))
+        e = lm.fields_from_crossref({**base, "type": "book", "editor": person, "ISBN": ["978-1"]})
+        self.assertEqual((e["record_type"], e["author"], e["isbn"]), ("edited-book", "Rho, Di", "978-1"))
+        q = lm.fields_from_crossref({**base, "type": "posted-content", "subtype": "preprint", "author": person})
+        self.assertEqual(lm.type_name(q["record_type"])[0], "Electronic Article")
+        self.assertIsNone(lm.type_name(lm.fields_from_crossref({**base, "type": "posted-content"})["record_type"])[0])
+        g = lm.fields_from_crossref({**base, "type": "journal-article", "author": person + [{"name": "A Team"}]})
+        self.assertEqual(g["author"], "Rho, Di")                # a group beside personal authors: as before
+
+    def test_a_service_error_is_not_taken_as_no_record(self):
+        for status in (429, 500):
+            with mock.patch.object(lm, "http_get", lambda *a, **k: (status, b"")), mock.patch.object(lm.time, "sleep"):
+                for call in (lm.crossref, lm.datacite, lm.openalex_work, lm.arxiv):
+                    with self.assertRaisesRegex(lm.ServiceError, str(status)):
+                        call("10.9999/x")
+        with mock.patch.object(lm, "http_get", lambda *a, **k: (404, b"")), mock.patch.object(lm.time, "sleep"):
+            self.assertEqual([c("10.9999/x") for c in (lm.crossref, lm.datacite, lm.openalex_work)], [None] * 3)
 
 
 class Base(unittest.TestCase):
@@ -163,7 +203,7 @@ class Base(unittest.TestCase):
 
     def add(self, rows, **services):
         f = Path(self.tmp.name) / "list.csv"
-        cols = ["doi", "record", "title", "pdf", "linked", "year_fallback", "note"]
+        cols = ["doi", "record", "title", "pdf", "linked", "year_fallback", "note", "type"]
         with open(f, "w", newline="", encoding="utf-8") as fh:
             w = csv.DictWriter(fh, fieldnames=cols)
             w.writeheader()
@@ -199,6 +239,26 @@ class Apply(Base):
         self.run_apply(props)
         self.assertEqual({r["id"]: r for r in self.el.read_refs(self.lib)}[3]["electronic_resource_number"], "https://doi.org/" + SICI)
         self.assertFalse([r for r in self.log() if r["field"] == "electronic_resource_number" and r["ref_id"] == "3"])
+
+    def test_the_series_of_a_standard_is_left_out_by_the_type_the_entry_ends_with(self):
+        rec = {"title": "A standard", "secondary_title": "A series", "source": "CrossRef", "record_type": "standard",
+               "_evidence": "ok"}
+        self.run_apply({"2": rec, "3": rec})           # 2 is a Book Section and keeps its type; 3 becomes a Standard
+        refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
+        self.assertEqual([(refs[i]["reference_type"], refs[i]["secondary_title"]) for i in (2, 3)],
+                         [(7, "A series"), (47, "")])
+        checks = {r["ref_id"]: r["after"] for r in self.log() if r["action"] == "check"}
+        self.assertIn("not written: 'A series'", checks["3"])
+        self.assertNotIn("not written", checks["2"])
+
+    def test_the_type_changes_only_from_journal_article(self):
+        rec = {"title": "A report", "source": "CrossRef", "record_type": "report", "_evidence": "ok"}
+        self.run_apply({"2": rec, "3": rec, "1": {**rec, "record_type": "peer-review"}})
+        refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
+        self.assertEqual([refs[i]["reference_type"] for i in (1, 2, 3)], [0, 7, 10])
+        checks = {r["ref_id"]: r["after"] for r in self.log() if r["action"] == "check"}
+        self.assertIn("entry type 7 kept (the record is a Report, 10)", checks["2"])
+        self.assertIn("held back", checks["1"])
 
     def test_a_different_recorded_doi_is_flagged_and_nothing_written(self):
         before = {r["id"]: r for r in self.el.read_refs(self.lib)}[1]
@@ -242,17 +302,61 @@ class Add(Base):
                              crossref={"10.9999/new.1": ARTICLE, "10.9999/ch.4": CHAPTER, "10.9999/new.1x": ARTICLE},
                              datacite={"10.5281/zenodo.123": DATACITE, "10.5281/zenodo.999": DATASET})
         self.assertEqual(code, 0)
-        self.assertEqual([r["new_id"] for r in log], ["5", "6", "", "", "", "7", ""])
+        self.assertEqual([r["new_id"] for r in log], ["5", "6", "", "", "", "", "7"])
         self.assertIn("already in the library as entry 1", log[2]["check_or_reason"])
         self.assertIn("title similarity", log[3]["check_or_reason"])
         self.assertIn("searched: CrossRef by DOI, DataCite by DOI, OpenAlex by DOI", log[4]["check_or_reason"])
-        self.assertIn("record type dataset (DataCite)", log[6]["check_or_reason"])
+        self.assertIn("record type text: name the EndNote type", log[5]["check_or_reason"])
+        self.assertIn("type Dataset (48, from import)", log[6]["check_or_reason"])
         refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
         self.assertEqual((refs[5]["notes"], refs[5]["reference_type"]), ("from record R1", 0))
         self.assertEqual((refs[6]["reference_type"], refs[6]["year"], refs[6]["secondary_title"]), (7, "2005", "Book of Tests"))
-        self.assertEqual((refs[7]["author"], refs[7]["electronic_resource_number"]), ("Sigma, Ray", "10.5281/zenodo.123"))
+        self.assertEqual((refs[7]["author"], refs[7]["reference_type"]), ("Sigma, Ray", 48))
         self.assertIn("year_fallback", log[1]["check_or_reason"])
-        self.assertTrue(any(r["source"].startswith("DataCite 10.5281/zenodo.123") for r in self.log()))
+        self.assertTrue(any(r["source"].startswith("DataCite 10.5281/zenodo.999") for r in self.log()))
+
+    def test_the_series_of_a_standard_is_not_written_as_its_section_title(self):
+        std = {**ARTICLE, "type": "standard", "container-title": ["A series"]}
+        rep = {**ARTICLE, "type": "report", "DOI": "10.9999/rep", "title": ["A report"], "container-title": ["A series"]}
+        _, log = self.add([{"doi": "10.9999/new.1"}, {"doi": "10.9999/rep"}],
+                          crossref={"10.9999/new.1": std, "10.9999/rep": rep})
+        refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
+        self.assertEqual([(refs[i]["reference_type"], refs[i]["secondary_title"]) for i in (5, 6)],
+                         [(47, ""), (10, "A series")])
+        self.assertIn("not written: 'A series'", log[0]["check_or_reason"])
+        self.assertNotIn("not written", log[1]["check_or_reason"])
+
+    def test_the_type_column_and_a_service_error(self):
+        _, log = self.add([{"doi": "10.5281/zenodo.123", "type": "Report"}, {"doi": "10.5281/zenodo.999", "type": "Reprot"}],
+                          datacite={"10.5281/zenodo.123": DATACITE, "10.5281/zenodo.999": DATASET})
+        self.assertEqual([r["new_id"] for r in log], ["5", ""])
+        self.assertIn("'Reprot' is not the name of an EndNote type", log[1]["check_or_reason"])
+        self.assertEqual({r["id"]: r for r in self.el.read_refs(self.lib)}[5]["reference_type"], 10)
+
+        def busy(doi):
+            raise lm.ServiceError("CrossRef answered 429")
+        with mock.patch.object(add_mod.lm, "record_for_doi", busy):
+            _, log = self.add([{"doi": "10.9999/new.1"}])
+        self.assertIn("ServiceError: CrossRef answered 429", log[-1]["check_or_reason"])
+
+    @unittest.skipUnless(HAVE_PDF, "needs pypdf or pymupdf")
+    def test_two_papers_with_the_same_pdf_name_keep_their_own_pdf(self):
+        title = "A very long shared title about tidal flats and coastal marshes part "
+        recs, rows, size = {}, [], {}
+        for part in ("one", "two"):
+            f = Path(self.tmp.name) / f"{part}.pdf"
+            fx.make_pdf(f, [title + part, "Pat Omega", "x" * (10 if part == "one" else 60)] + FILLER)
+            doi = f"10.9999/{part}"
+            recs[doi] = {**ARTICLE, "DOI": doi, "title": [title + part]}
+            rows.append({"doi": doi, "pdf": f"file:{f}"})
+            size[title + part] = f.read_bytes()
+        _, log = self.add(rows, crossref=recs)
+        self.assertEqual([r["new_id"] for r in log], ["5", "6"])
+        refs = {r["id"]: r for r in self.el.read_refs(self.lib)}
+        self.assertEqual(Path(refs[5]["files"][0]).name, Path(refs[6]["files"][0]).name)     # the names do clash
+        for i in (5, 6):
+            got = (self.el.paths(self.lib)[1] / "PDF" / refs[i]["files"][0]).read_bytes()
+            self.assertEqual(got, size[refs[i]["title"]])
 
     def test_a_doi_recorded_with_a_prefix_is_a_duplicate(self):
         self.set_doi(3, "https://doi.org/10.9999/NEW.1")
@@ -396,6 +500,151 @@ class ImportPdfs(Base):
         code, log = self.add([{k: v for k, v in listed["a.pdf"].items() if k != "found_by"}],
                              crossref={"10.9999/new.1": ARTICLE})
         self.assertEqual(log[0]["new_id"], "5")
+
+
+class LoadEnw(Base):
+    THESIS = ("%0 Thesis\n%A Rho, Di\n%T Waves on a shelf\n%D 1990\n%I Test University\n%9 PhD\n%Z A note\n"
+              "%K waves\n%K read:full; shelf\n%> file://x.pdf\n%X An abstract\nthat wraps\n\nafter a blank line\n")
+
+    def load(self, text, pdfs=None):
+        f = Path(self.tmp.name) / "c.enw"
+        f.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        args = ["--root", str(self.root), "--lib", str(self.lib), "--enw", str(f), "--log", "logs"]
+        if pdfs:
+            g = Path(self.tmp.name) / "pdfs.csv"
+            g.write_text("record,pdf\n" + "".join(f"{n},{src}\n" for n, src in pdfs), encoding="utf-8")
+            args += ["--pdfs", str(g)]
+        with offline():
+            code = enw_mod.main(args)
+        out = self.root / "logs" / "added.csv"
+        if not out.exists():
+            return code, []
+        with open(out, encoding="utf-8-sig") as fh:
+            return code, list(csv.DictReader(fh))
+
+    def test_a_thesis_without_a_doi_is_loaded_and_what_is_left_out_is_named(self):
+        code, log = self.load(self.THESIS)
+        self.assertEqual((code, [r["new_id"] for r in log]), (0, ["5"]))
+        r = {x["id"]: x for x in self.el.read_refs(self.lib)}[5]
+        self.assertEqual([r[k] for k in ("reference_type", "author", "year", "publisher", "type_of_work", "notes", "keywords")],
+                         [2, "Rho, Di", "1990", "Test University", "PhD", "A note", "waves\rshelf"])
+        self.assertEqual(r["abstract"], "An abstract that wraps after a blank line")
+        self.assertIn("keyword 'read:full'", log[0]["check_or_reason"])     # reading depth never comes from a file
+        self.assertIn("%>", log[0]["check_or_reason"])
+        self.assertTrue(any("not checked against a service" in x["source"] for x in self.log()))
+        self.assertEqual(self.el.check(self.lib), "ok")
+
+    def test_records_that_are_not_added(self):
+        _, log = self.load("%0 Conference Proceeding\n%T One\n\n%T Two has no type\n\n%0 Report\n%A A, B\n\n"
+                           "%0 Report\n%T Four\n%T Five\n\n%0 Journal Article\n%T Six\n%J X\n%B Y\n\n"
+                           "%0 Journal Article\n%T Other\n%R https://doi.org/10.1234/TEST.1\n\n"
+                           "%0 Report\n%T Same\n\n%0 Book\n%T Same\n")
+        want = ["not the name of an EndNote type", "no %0", "no title", "%T given more than once",
+                "different values for secondary_title", "already in the library as entry 1", "no year in the file",
+                "already in this list (row 7)"]
+        self.assertEqual(len(log), len(want))
+        for r, text in zip(log, want):
+            self.assertIn(text, r["check_or_reason"])
+        self.assertEqual([r["new_id"] for r in log if r["new_id"]], ["5"])
+
+    def test_a_tag_endnote_drops_for_the_type_is_not_loaded(self):
+        _, log = self.load("%0 Thesis\n%T T\n%D 2000\n%J A journal\n%E Ed, A\n")
+        self.assertIn("not loaded: %J, %E", log[0]["check_or_reason"])
+        r = {x["id"]: x for x in self.el.read_refs(self.lib)}[5]
+        self.assertEqual((r["secondary_title"], r["secondary_author"]), ("", ""))
+
+    def test_unusable_input_writes_nothing(self):
+        self.assertEqual(self.load("no tag here\n")[0], 2)
+        self.assertEqual(self.load("%0 Book\n%T Caf\u00e9\n".encode("latin-1"))[0], 2)
+        self.assertEqual(self.load(self.THESIS, [(2, "oa")])[0], 2)
+        self.assertEqual(len(self.el.read_refs(self.lib)), 3)
+
+    @unittest.skipUnless(HAVE_PDF, "needs pypdf or pymupdf")
+    def test_pdfs_are_checked_against_the_record(self):
+        good, bad = Path(self.tmp.name) / "g.pdf", Path(self.tmp.name) / "b.pdf"
+        fx.make_pdf(good, ["Waves on a shelf", "Di Rho"] + FILLER)
+        fx.make_pdf(bad, ["Something else", "Nobody"] + FILLER)
+        _, log = self.load(self.THESIS, [(1, f"file:{bad}")])
+        self.assertIn("PDF does not match", log[-1]["check_or_reason"])
+        _, log = self.load(self.THESIS, [(1, f"file:{good}")])
+        self.assertEqual(log[-1]["new_id"], "5")
+        self.assertEqual(len({x["id"]: x for x in self.el.read_refs(self.lib)}[5]["files"]), 1)
+
+
+class CheckTypes(Base):
+    def test_each_outcome_is_its_own_status_and_nothing_is_written(self):
+        before = self.el._digest(self.lib)
+        out = Path(self.tmp.name) / "chk"
+        with offline(crossref={"10.1234/test.1": ARTICLE, "10.1234/test.3": {**ARTICLE, "type": "report"}}):
+            self.assertEqual(check_mod.main(["--root", str(self.root), "--lib", str(self.lib), "--out", str(out)]), 0)
+            self.assertEqual(check_mod.check("")[0], "no DOI")
+            self.assertEqual(check_mod.check("10.1/none")[0], "not found")
+        with open(out / "type_check.csv", encoding="utf-8-sig") as fh:
+            rows = {r["id"]: r for r in csv.DictReader(fh)}
+        self.assertEqual({i: (r["status"], r["endnote_type"]) for i, r in rows.items()},
+                         {"1": ("match", "Journal Article"), "3": ("mismatch", "Report")})
+        self.assertEqual(self.el._digest(self.lib), before)
+        with mock.patch.object(check_mod.lm, "record_for_doi", side_effect=lm.ServiceError("CrossRef answered 429")):
+            self.assertEqual(check_mod.check("10.1/x")[0], "error")
+
+
+class CalibrateTypes(Base):
+    """The type numbers and tag columns read from a test import, built here as EndNote was seen to write it."""
+    def build(self, numbers=None, manual=(), overrides=None):
+        numbers = {**{t: 100 + i for i, t in enumerate(calib.TYPES)}, **(numbers or {})}
+        c = self.el.connect(self.lib, write=True)
+        try:
+            for t, n in numbers.items():
+                col = (overrides or {}).get(t, "publisher")
+                c.execute(f"insert into refs (reference_type, title, secondary_title, {col}) values (?,?,?,?)",
+                          (n, t, "zqBq", "zqIq"))
+                c.execute("insert into refs (reference_type, title) values (?,?)", (n, t + " [J]"))
+                c.execute("insert into refs (reference_type, title, year) values (?,?,?)", (n, t + " [D]", "1987"))
+            for title, n in manual:
+                c.execute("insert into refs (reference_type, title) values (?,?)", (n, title))
+        finally:
+            c.close()
+
+    def read(self):
+        out = Path(self.tmp.name) / "types.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = calib.main(["read", "--lib", str(self.lib), "--out", str(out)])
+        return code, json.loads(out.read_text(encoding="utf-8"))
+
+    def test_every_type_is_resolved_with_one_column_per_tag(self):
+        self.build()
+        code, d = self.read()
+        self.assertEqual((code, len(d["types"]), d["unresolved"]), (0, len(calib.TYPES), {}))
+        self.assertEqual(d["columns"], {"%B": "secondary_title", "%D": "year", "%I": "publisher"})
+
+    def test_a_shared_number_is_left_out_until_manual_entries_confirm_it(self):
+        self.build({"Electronic Book": 29, "Electronic Book Section": 29})
+        code, d = self.read()
+        self.assertEqual((code, set(d["unresolved"])), (1, {"Electronic Book", "Electronic Book Section"}))
+        self.assertFalse(set(d["unresolved"]) & set(d["types"]))
+
+    def test_a_manual_entry_overrides_the_number_the_import_gave(self):
+        self.build({"Electronic Book": 29, "Electronic Book Section": 29},
+                   [("Manual: Electronic Book", 29), ("Manual: Electronic Book Section", 49)])
+        code, d = self.read()
+        self.assertEqual(code, 0)
+        self.assertEqual(d["types"]["Electronic Book"], {"id": 29, "source": "manual entry", "imports": ["%B", "%D", "%I"]})
+        self.assertEqual(d["types"]["Electronic Book Section"], {"id": 49, "source": "manual entry", "imports": None})
+        self.assertEqual(d["types"]["Map"]["source"], "import")
+
+    def test_manual_entries_that_disagree_and_a_tag_in_two_columns_are_unresolved(self):
+        self.build(manual=[("Manual: Map", 11), ("Manual: Map", 12)], overrides={"Report": "volume"})
+        code, d = self.read()
+        self.assertEqual((code, set(d["unresolved"])), (1, {"Map", "%I"}))
+        self.assertNotIn("Map", d["types"])
+        self.assertNotIn("%I", d["columns"])
+
+    def test_the_import_files_hold_two_records_per_type_and_one_year_per_type(self):
+        f = Path(self.tmp.name) / "t.enw"
+        self.assertEqual(calib.write_enw(f), 2 * len(calib.TYPES))
+        self.assertEqual(f.read_bytes().count(b"%0 "), 2 * len(calib.TYPES))
+        self.assertEqual(calib.write_probe(f), len(calib.TYPES) + 2 * len(calib.PROBES))
+        self.assertEqual(f.read_bytes().count(b"%D 1987"), len(calib.TYPES))
 
 
 class Lookup(Base):

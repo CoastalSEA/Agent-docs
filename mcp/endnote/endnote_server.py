@@ -160,10 +160,10 @@ def library_info() -> dict:
 
 @mcp.tool()
 def search_references(query: str = "", limit: int = 20, keyword: str = "",
-                      include_trash: bool = False) -> list[dict]:
-    """Search title, author, abstract, and keywords for a substring. keyword keeps only entries
-    holding that exact keyword (for example read:full). Entries in the trash are left out unless
-    include_trash is set. Read-only."""
+                      include_trash: bool = False, no_pdf: bool = False) -> list[dict]:
+    """Search title, author, abstract, and keywords for a substring (an empty query matches every entry).
+    keyword keeps only entries holding that exact keyword (for example read:full). no_pdf keeps only
+    entries with no linked file. Entries in the trash are left out unless include_trash is set. Read-only."""
     try:
         con = _ro_connect(_library())
     except LibraryUnavailable as exc:
@@ -172,6 +172,8 @@ def search_references(query: str = "", limit: int = 20, keyword: str = "",
         cur = con.cursor()
         like = f"%{query}%"
         trash = "" if include_trash else "trash_state = 0 and "
+        if no_pdf:
+            trash += "not exists (select 1 from file_res f where f.refs_id = refs.id) and "
         cur.execute(
             "select id, author, year, title, substr(abstract, 1, 300) as abstract_preview, url, "
             "electronic_resource_number as doi, keywords, trash_state "

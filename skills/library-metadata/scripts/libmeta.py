@@ -1,14 +1,15 @@
 r"""Shared functions of the library-metadata scripts: the helper, text matching, PDF text, and the record lookups
 (arXiv, CrossRef, DataCite, OpenAlex).
 
-Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }281126$
+Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }291126$
 
 Inputs:  none of its own; imported by lookup.py, apply.py, add.py, attach.py, import_pdfs.py and ocr_pdf.py.
 Outputs: functions only. Network calls use the standard library (urllib) with a generic User-Agent and no e-mail
          address. OpenAlex: the key in the environment variable OPENALEX_API_KEY is sent as an Authorization header
          when set (never as a URL parameter); no mailto. CrossRef, DataCite and arXiv: no key.
 Method:  record_for_doi looks a DOI up widely, in this order: arXiv (for a 10.48550/arXiv. DOI), CrossRef, DataCite,
-         OpenAlex. Each record carries 'source' (the service that gave it) and 'record_type'. Text fields are cleaned
+         OpenAlex. A service that answers with anything but a record or 'not found' raises ServiceError: that
+         is never taken as 'no record'. Each record carries 'source' (the service that gave it) and 'record_type'. Text fields are cleaned
          once, here (tags stripped, white space collapsed); a DOI is never cleaned, only stripped of white space.
          norm_doi gives the form used to compare DOIs (no https://doi.org/ or doi: prefix, lower case); it is never
          written to the library.
@@ -34,16 +35,25 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.2"
-USER_AGENT = "library-metadata/1.2"
+VERSION = "1.3"
+USER_AGENT = "library-metadata/1.3"
 PENDING = Path("sources") / "library-pending"   # under the project root: downloads not added, with pending.csv
 SHORT_TEXT = 500            # characters of text below which a PDF counts as having no text layer
 TITLE_COVER = 0.7           # share of title words (four letters or more) that must be on the first pages
 RECORD_SIMILARITY = 0.85    # title similarity for accepting a record against a recorded title
-# record types written as a journal article or a book chapter without a check by hand
-TEXT_TYPES = {"journal-article", "book-chapter", "proceedings-article", "article", "preprint", "posted-content",
-              "preprint (arxiv)", "journalarticle", "text", "report", "book-section"}   # lower case
-FLAG_TYPES = ("comment", "peer-review", "posted-content")
+TYPES_FILE = Path(__file__).resolve().parent.parent / "endnote_types.json"   # written by calibrate_types.py read
+# record type of a service (lower case) -> EndNote type name. A type that is not here is held back, unless the
+# caller names an EndNote type; HELD_TYPES are held back in any case.
+RECORD_TYPES = {
+    **dict.fromkeys(("journal-article", "journalarticle", "article"), "Journal Article"),
+    **dict.fromkeys(("book-chapter", "book-section", "bookchapter"), "Book Section"),
+    **dict.fromkeys(("proceedings-article", "conferencepaper"), "Conference Proceedings"),
+    **dict.fromkeys(("preprint", "preprint (arxiv)"), "Electronic Article"),
+    **dict.fromkeys(("book", "monograph"), "Book"),
+    "edited-book": "Edited Book", "report": "Report", "dissertation": "Thesis", "dataset": "Dataset",
+    "standard": "Standard"}
+HELD_TYPES = ("comment", "peer-review", "peerreview")
+TYPE_KEYS = {"Journal Article": "journal-article", "Book Section": "book-chapter"}   # keys of older types files
 
 
 def load_helper():
@@ -140,10 +150,27 @@ def check_pdf(text, fields, year_window=None):
     return not reasons, evidence, reasons
 
 
+def type_table():
+    """The table of EndNote types and tags (endnote_types.json)."""
+    return json.loads(TYPES_FILE.read_text(encoding="utf-8"))
+
+
+def type_name(record_type, given=""):
+    """(EndNote type name or None, reason when None) for a record type, or for the EndNote type the caller names."""
+    rt = (record_type or "").strip().lower()
+    if any(k in rt for k in HELD_TYPES):
+        return None, f"record type {record_type}: held back, add by hand"
+    given = (given or "").strip()
+    if given:
+        return (given, "") if given in type_table()["types"] else (None, f"{given!r} is not the name of an EndNote type")
+    if rt in RECORD_TYPES:
+        return RECORD_TYPES[rt], ""
+    return None, f"record type {record_type or 'not given'}: name the EndNote type, or add by hand"
+
+
 def needs_type_check(record_type):
-    """True when the record type is not one that is written as an article or a chapter without a check by hand."""
-    rt = (record_type or "").lower()
-    return any(k in rt for k in FLAG_TYPES) or rt not in TEXT_TYPES
+    """True when the record type has no EndNote type."""
+    return type_name(record_type)[0] is None
 
 
 # ---------- PDF ----------
@@ -261,6 +288,18 @@ def http_get(url, params=None, headers=None, timeout=60):
         return e.code, b""
 
 
+class ServiceError(RuntimeError):
+    """A service gave neither a record nor 'not found' (for example 429, too many requests)."""
+
+
+def _json_or_none(service, status, body):
+    if status == 200:
+        return json.loads(body)
+    if status in (400, 404, 410):
+        return None
+    raise ServiceError(f"{service} answered {status}; this is not 'no record'")
+
+
 def _quoted(doi):
     return urllib.parse.quote(doi_text(doi), safe="/:()")
 
@@ -273,23 +312,23 @@ def crossref(doi):
     """The CrossRef record of a DOI, or None. Not found is not proof that the DOI is wrong (DOIs from other agencies)."""
     status, body = http_get("https://api.crossref.org/works/" + _quoted(doi))
     time.sleep(0.3)
-    return json.loads(body)["message"] if status == 200 else None
+    d = _json_or_none("CrossRef", status, body)
+    return d["message"] if d else None
 
 
 def datacite(doi):
     """The DataCite record (attributes) of a DOI, or None (arXiv, Zenodo, PANGAEA and other DataCite DOIs)."""
     status, body = http_get("https://api.datacite.org/dois/" + _quoted(doi))
     time.sleep(0.3)
-    return json.loads(body)["data"]["attributes"] if status == 200 else None
+    d = _json_or_none("DataCite", status, body)
+    return d["data"]["attributes"] if d else None
 
 
 def openalex_work(doi):
     """The OpenAlex work of a DOI, or None."""
     status, body = http_get("https://api.openalex.org/works/doi:" + _quoted(doi), headers=_openalex_headers())
     time.sleep(0.3)
-    if status == 429:
-        raise RuntimeError("OpenAlex rate limit (429)")
-    return json.loads(body) if status == 200 else None
+    return _json_or_none("OpenAlex", status, body)
 
 
 def oa_pdf_url(doi):
@@ -308,16 +347,14 @@ def openalex(query, year0, year1):
         "search": query, "filter": f"publication_year:{year0}-{year1}", "per-page": 10,
         "select": "id,doi,title,publication_year,type,authorships"})
     time.sleep(0.3)
-    if status == 429:
-        raise RuntimeError("OpenAlex rate limit (429)")
-    return json.loads(body).get("results", []) if status == 200 else []
+    return (_json_or_none("OpenAlex", status, body) or {}).get("results", [])
 
 
 def arxiv(aid):
     status, body = http_get("http://export.arxiv.org/api/query", params={"id_list": aid})
     time.sleep(3)
     if status != 200:
-        return None
+        raise ServiceError(f"arXiv answered {status}; this is not 'no record'")
     ns = {"a": "http://www.w3.org/2005/Atom"}
     e = ET.fromstring(body).find("a:entry", ns)
     if e is None or e.find("a:title", ns) is None:
@@ -345,15 +382,43 @@ def record_year(m):
 def fields_from_crossref(m):
     """EndNote fields from a CrossRef record; record_type is the CrossRef type and source 'CrossRef' (not written)."""
     au = [" ".join(f"{a.get('family', '')}, {a.get('given', '')}".strip(", ").split()) for a in m.get("author", [])]
-    chapter = m.get("type") == "book-chapter"
+    rtype = m.get("type") or ""
+    if rtype == "posted-content" and m.get("subtype") == "preprint":
+        rtype = "preprint"
+    chapter = rtype == "book-chapter"
+    au = [a for a in au if a]
+    inst = m.get("institution") or []
+    inst = inst if isinstance(inst, list) else [inst]
+    inst_name = clean((inst[0] if inst else {}).get("name", ""))
+    if not au and rtype in ("book", "monograph", "edited-book"):
+        au = [" ".join(f"{a.get('family', '')}, {a.get('given', '')}".strip(", ").split()) for a in m.get("editor", [])]
+        au = [a for a in au if a]
+        rtype = "edited-book" if au else rtype
+    if not au:        # a corporate author ends with a comma in EndNote
+        au = [clean(a["name"]).rstrip(",") + "," for a in m.get("author", []) if a.get("name")]
+        body = inst_name or clean((m.get("standards-body") or {}).get("name", ""))
+        if not au and body and rtype in ("report", "standard"):
+            au = [body.rstrip(",") + ","]
     title = clean((m.get("title") or [""])[0])
     if chapter:
         title = re.sub(r"^\d+\s+(?=[A-Z])", "", title)
-    return {"author": "\r".join(a for a in au if a), "year": record_year(m), "title": title,
-            "secondary_title": clean((m.get("container-title") or [""])[-1 if chapter else 0]),
+    extra, container = {}, clean((m.get("container-title") or [""])[-1 if chapter else 0])
+    publisher = clean(m.get("publisher", ""))
+    if rtype == "dissertation":       # department and university, as theses are held in EndNote
+        dept = (inst[0] if inst else {}).get("department") or []
+        container = clean(dept[0] if isinstance(dept, list) and dept else dept or "")
+        extra["type_of_work"] = clean((m.get("degree") or [""])[0])
+    if rtype in ("dissertation", "report") and inst_name:
+        publisher = inst_name
+    if rtype == "preprint" and not container:
+        container = inst_name
+    if rtype in ("book", "monograph", "edited-book") and m.get("ISBN"):
+        extra["isbn"] = clean(m["ISBN"][0])
+    return {**{k: v for k, v in extra.items() if v},
+            "author": "\r".join(au), "year": record_year(m), "title": title, "secondary_title": container,
             "volume": clean(m.get("volume", "")), "number": clean(m.get("issue", "")),
-            "pages": clean(m.get("page", "") or m.get("article-number", "")), "publisher": clean(m.get("publisher", "")),
-            "electronic_resource_number": doi_text(m.get("DOI", "")), "record_type": m.get("type", ""), "source": "CrossRef"}
+            "pages": clean(m.get("page", "") or m.get("article-number", "")), "publisher": publisher,
+            "electronic_resource_number": doi_text(m.get("DOI", "")), "record_type": rtype, "source": "CrossRef"}
 
 
 def fields_from_datacite(a):
@@ -363,7 +428,8 @@ def fields_from_datacite(a):
         if c.get("familyName"):
             au.append(" ".join(f"{c['familyName']}, {c.get('givenName', '')}".strip(", ").split()))
         elif c.get("name"):
-            au.append(clean(c["name"]))
+            corporate = c.get("nameType") == "Organizational"
+            au.append(clean(c["name"]).rstrip(",") + "," if corporate else clean(c["name"]))
     cont = a.get("container") or {}
     rtype = (a.get("types") or {}).get("resourceTypeGeneral", "")
     return {"author": "\r".join(au), "year": str(a.get("publicationYear") or ""),
@@ -417,12 +483,23 @@ def record_for_doi(doi):
     return None, searched
 
 
-def entry_type(record_type, types):
-    """The entry type integer for a record type, from the types file of the library (keys journal-article, book-chapter)."""
-    key = "book-chapter" if record_type in ("book-chapter", "book-section") else "journal-article"
-    if key not in types:
-        raise SystemExit(f"The types file has no '{key}': derive it with endnote_lib.py types and add it with its evidence.")
-    return int(types[key])
+def entry_type(name, types=None):
+    """The number of an EndNote type name, from endnote_types.json. types is the optional types file of the library
+    (keys: type names, or journal-article and book-chapter): ValueError when it gives another number."""
+    number = int(type_table()["types"][name]["id"])
+    for key in (name, TYPE_KEYS.get(name)):
+        if key in (types or {}) and int(types[key]) != number:
+            raise ValueError(f"the types file of the library gives {types[key]} for {key}, endnote_types.json gives "
+                             f"{number}: settle this first")
+    return number
+
+
+def leave_out(fields, number):
+    """Remove the values that do not fit the fields of the entry type; the text for the log ("" when none).
+    Standard: EndNote shows secondary_title as Section Title, and a record gives a series or container there."""
+    if number == entry_type("Standard") and fields.get("secondary_title"):
+        return f"not written: {fields.pop('secondary_title')!r} (EndNote shows that field of a Standard as Section Title)"
+    return ""
 
 
 def read_types(path):

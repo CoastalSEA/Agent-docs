@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import libmeta as lm  # noqa: E402
 
-VERSION = "1.0"
+VERSION = "1.1"
 MAX_DOIS = 5          # DOIs printed on the first pages that are looked up per PDF
 MAX_CANDIDATES = 3    # OpenAlex title candidates checked per query
 LINES = 6             # first lines of page 1 tried as titles
@@ -127,7 +127,11 @@ def main(argv):
         if not lm.has_text_layer(text):
             unresolved.append([pdf.name, "no text layer: OCR it with ocr_pdf.py --pdfs and run again with --ocr-dir"])
             continue
-        f, how, searched = identify(pdf, text)
+        try:
+            f, how, searched = identify(pdf, text)
+        except (lm.ServiceError, OSError) as e:
+            unresolved.append([pdf.name, f"lookup error, not 'no record' ({type(e).__name__}: {e}): run again"])
+            continue
         if f is None:
             unresolved.append([pdf.name, "no record whose first author and title are on the PDF (searched: "
                                + (", ".join(searched) or "nothing: no DOI and no title found on the PDF") + ")"])

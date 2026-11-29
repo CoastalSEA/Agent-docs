@@ -1,6 +1,6 @@
 r"""Read and maintain a project EndNote library under `sources/references/` of a project.
 
-Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }281126$
+Created using: $\text {Created using: }\ claude-opus-5-5-\text{v}5.5-\text {date: }291126$
 
 A project library is a project source: agents add and correct its entries through this helper. Every other
 library (an independent library, such as a personal one) is never written: a write is refused unless the library
@@ -14,7 +14,8 @@ Usage: endnote_lib.py <command> [--lib <library .enl>] [options] [--root <projec
   <root>/sources/references/library.json: {"library": "<name>.enl", "log": "<folder>", "prefixes": "read:,proj:"}.
   info                        counts (active, in the trash), agreement of the two files, journal modes, lock state,
                               backups and their total size
-  list [--keyword K]          active entries: id, year, first author, title (K: exact keyword)
+  list [--keyword K] [--no-pdf]  active entries: id, year, first author, title (K: exact keyword; --no-pdf: only
+                              entries with no linked file)
   types                       entry type integers in use, with a count and one example title each
   check                       integrity of the tables this helper writes, in both files, and their agreement
   backup                      copy the .enl file and Data/sdb/ to a timestamped backup folder
@@ -23,9 +24,12 @@ Usage: endnote_lib.py <command> [--lib <library .enl>] [options] [--root <projec
   add --json F [--pdf P]      F: {"<column>": value}; P: a PDF to copy into the library
   attach --json F             F: {"<id>": "<PDF path>"}: copy each PDF into the library and link it to that active entry
   tag --csv F --prefixes P    F: columns id, keywords (separated by "; "); P: allowed prefixes, e.g. "read:,proj:"
-  Write commands (restore, update, add, attach, tag) take --source TEXT (the source of the values, logged),
+  untag --csv F --prefixes P  F: columns id, keywords (separated by "; "): remove them. A dry run unless --apply
+  retag --csv F --prefixes P  F: columns id, old, new: replace old by new in its place (only remove old when new is
+                              there already). A dry run unless --apply. untag and retag need --source and --log
+  Write commands (restore, update, add, attach, tag, untag, retag) take --source TEXT (the source of the values, logged),
   --log FOLDER (append each change to FOLDER/changes.csv) and --allow-type N (an entry type not yet in the library).
-  update, add, attach and tag take --baseline: the first write of a task marks its backup as the task baseline.
+  update, add, attach, tag, untag and retag take --baseline: the first write of a task marks its backup as the task baseline.
 Inputs:  the library file and its <name>.Data/ folder; the JSON or CSV file of a write command.
 Outputs: a report on standard output; writes change the library, make a backup in
          <library folder>/library-backups/<library name>/<DDMMYY-HHMMSS>/ and, with --log, append to changes.csv.
@@ -45,8 +49,9 @@ Rules kept by the code:
   file then differs from the backup, both are restored from it and the message says so. A PDF folder created by
   the failed call is removed; nothing else is removed. A batch (several entries added, PDFs attached) is one
   transaction: it is written whole or not at all.
-- Editable columns come from EDITABLE. No function deletes an entry or removes a keyword (an update of keywords
-  must keep every keyword already there), trash_state is never written, a PDF is
+- Editable columns come from EDITABLE. No function deletes an entry. Keywords are removed only by untag and retag
+  (edit_keywords: a dry run unless applied; prefixes, --source and --log required; one failed row refuses the
+  batch); an update of keywords must keep every keyword already there. trash_state is never written, a PDF is
   copied (never moved or overwritten), and a linked PDF is never unlinked or replaced: attach adds a link at the
   next file position of an active entry. Keywords already present are kept; new ones are appended after a
   carriage return. An entry type must already be in use in the library unless allowed by name.
@@ -104,7 +109,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"
 KEEP_BACKUPS = 5            # dated backups kept after a checked write, besides the most recent baseline
 BASELINE = "BASELINE"       # marker file in a backup folder: the state at the start of a task
 STAMP = re.compile(r"^(\d{6}-\d{6})(?:-(\d+))?$")
@@ -112,7 +117,14 @@ LIBRARY_JSON = Path("sources") / "references" / "library.json"   # names the pro
 TESTED_ENDNOTE = "EndNote 2025.4.1 (build 20759)"
 EDITABLE = ("reference_type", "author", "year", "title", "secondary_title", "volume", "number", "pages", "publisher",
             "electronic_resource_number", "url", "keywords", "abstract", "notes", "place_published", "date",
-            "secondary_author", "isbn")
+            "secondary_author", "isbn",
+            # the other columns that EndNote Import tags fill (skills/library-metadata/endnote_types.json)
+            "label", "language", "translated_author", "call_number", "accession_number", "alternate_title",
+            "translated_title", "tertiary_title", "database_provider", "tertiary_author", "custom_1", "custom_2",
+            "custom_3", "custom_4", "custom_5", "custom_6", "custom_7", "number_of_volumes", "edition",
+            "type_of_work", "subsidiary_author", "short_title", "section", "original_publication",
+            "reprint_edition", "reviewed_item", "author_address", "caption", "research_notes", "access_date",
+            "name_of_database")
 CHECKED_TABLES = ("refs", "refs_ord", "ref_props", "file_res", "misc", "ret_watch")
 SCHEMAS = ("main", "sdb")
 
@@ -524,8 +536,8 @@ def update_refs(lib, root, updates, log_dir=None, source="", allow_types=(), bas
             old = {k.strip() for k in keywords_of(current[ref_id]["keywords"])}
             lost = sorted(old - {k.strip() for k in keywords_of(fields["keywords"])})
             if lost:
-                raise LibraryError(f"an update may not remove keywords (entry {ref_id}: {lost}); the user edits "
-                                   "keywords in EndNote")
+                raise LibraryError(f"an update may not remove keywords (entry {ref_id}: {lost}); keywords are removed "
+                                   "only with untag or retag")
     # only the values that differ are written, stamped and logged; an entry with no change is left alone
     updates = {i: {k: v for k, v in f.items() if str(current[i][k]) != str(v)} for i, f in updates.items()}
     updates = {i: f for i, f in updates.items() if f}
@@ -689,6 +701,99 @@ def add_keywords(lib, root, table, prefixes, log_dir=None, source="", baseline=F
     return update_refs(lib, root, updates, log_dir, source, baseline=baseline)
 
 
+def _bare(k):
+    """A keyword as compared: without surrounding white space or a leading '*'."""
+    return k.strip().lstrip("*")
+
+
+def plan_keyword_edits(lib, rows, prefixes):
+    """rows: [{"id", "remove"}] (untag) or [{"id", "old", "new"}] (retag), in file order.
+    Returns ({entry id: (keywords before, keywords after)}, [failures]). Nothing is written.
+    A keyword removed or added must start with a prefix; a removed keyword must be in the entry (compared without
+    white space or a leading '*'); the entry must be active; within one batch, a row whose old keyword is the new
+    keyword of an earlier row of the same entry, or the reverse (a chain), is refused. retag replaces the first
+    occurrence of old with new; when new is already there, old is only removed. Every occurrence of a removed
+    keyword goes. The order of the other keywords is kept."""
+    prefixes = tuple(p for p in prefixes if p)
+    if not prefixes:
+        return {}, ["give the allowed keyword prefixes"]
+    current = {r["id"]: r for r in read_refs(lib, include_trash=True)}
+    failures, work, olds, news = [], {}, {}, {}
+    for n, row in enumerate(rows, start=2):
+        where = f"row {n}"
+        try:
+            rid = int(str(row.get("id", "")).strip())
+        except ValueError:
+            failures.append(f"{where}: not an entry id ({row.get('id')!r})")
+            continue
+        if rid not in current:
+            failures.append(f"{where}: no entry {rid}")
+            continue
+        if current[rid]["trash_state"]:
+            failures.append(f"{where}: entry {rid} is in the trash")
+            continue
+        retag = "old" in row
+        old = _bare(row.get("old" if retag else "remove", "") or "")
+        new = _bare(row.get("new", "") or "") if retag else None
+        if not old or (retag and not new):
+            failures.append(f"{where}: entry {rid}: a keyword is missing")
+            continue
+        bad = [k for k in [old] + ([new] if retag else []) if not k.startswith(prefixes)]
+        if bad:
+            failures.append(f"{where}: entry {rid}: {bad} outside the prefixes {list(prefixes)}")
+            continue
+        have = work.setdefault(rid, keywords_of(current[rid]["keywords"]))
+        if old not in [_bare(k) for k in have]:
+            failures.append(f"{where}: entry {rid} does not hold {old!r}")
+            continue
+        if retag:
+            if old in news.get(rid, set()) or new in olds.get(rid, set()):
+                failures.append(f"{where}: entry {rid}: a chain of replacements in one batch is refused ({old} to {new})")
+                continue
+            olds.setdefault(rid, set()).add(old)
+            news.setdefault(rid, set()).add(new)
+            if new in [_bare(k) for k in have]:
+                work[rid] = [k for k in have if _bare(k) != old]
+            else:
+                first = next(i for i, k in enumerate(have) if _bare(k) == old)
+                work[rid] = [new if i == first else k for i, k in enumerate(have) if i == first or _bare(k) != old]
+        else:
+            work[rid] = [k for k in have if _bare(k) != old]
+    plan = {rid: (current[rid]["keywords"], "\r".join(kws)) for rid, kws in work.items()
+            if "\r".join(kws) != current[rid]["keywords"]}
+    return plan, failures
+
+
+def edit_keywords(lib, root, rows, prefixes, log_dir, source, apply=False, baseline=False):
+    """Remove (untag) or replace (retag) keywords; a dry run unless apply. Returns the plan {entry id: (before, after)}.
+    Refuses the whole batch when any row fails, when source is empty, or when there is no log folder. Writes in one
+    transaction with one backup, through the guards of _write."""
+    if not (source or "").strip():
+        raise LibraryError("a keyword removal needs --source (the records or the request behind it)")
+    if not log_dir:
+        raise LibraryError("a keyword removal needs --log, so that each entry is logged with its keywords before and after")
+    _guard(lib, root)
+    plan, failures = plan_keyword_edits(lib, rows, prefixes)
+    if failures:
+        raise LibraryError("nothing was written; " + "; ".join(failures))
+    if not apply or not plan:
+        return plan
+    action = "retag" if any("old" in r for r in rows) else "untag"
+
+    def work(c, s, now):
+        out = []
+        for rid, (before, after) in plan.items():
+            cur = c.execute(f"select keywords from {s}.refs where id=?", (rid,)).fetchone()
+            if cur is None or cur[0] != before:
+                raise LibraryError(f"entry {rid} changed since it was read")
+            c.execute(f"update {s}.refs set keywords=?, record_last_updated=? where id=?", (after, now, rid))
+            _stamp(c, s, rid)
+            out.append({"action": action, "id": rid, "field": "keywords", "before": before, "after": after})
+        return out
+    _write(lib, root, work, log_dir, source, baseline=baseline)
+    return plan
+
+
 def info(lib):
     enl, data, sdb = paths(lib)
     out = {"library": str(enl), "format_facts_observed_with": TESTED_ENDNOTE}
@@ -737,7 +842,7 @@ def main(argv):
     ap = argparse.ArgumentParser(prog="endnote_lib.py", description="Read and maintain a project EndNote library.")
     ap.add_argument("--version", action="version", version=f"endnote_lib.py {VERSION}")
     ap.add_argument("command", choices=("info", "list", "types", "check", "backup", "restore", "update", "add",
-                                        "attach", "tag"))
+                                        "attach", "tag", "untag", "retag"))
     ap.add_argument("tag_name", nargs="?", help="restore: the backup folder name")
     ap.add_argument("--lib")
     ap.add_argument("--json")
@@ -745,10 +850,12 @@ def main(argv):
     ap.add_argument("--pdf")
     ap.add_argument("--prefixes")
     ap.add_argument("--keyword")
+    ap.add_argument("--no-pdf", action="store_true")
     ap.add_argument("--source", default="")
     ap.add_argument("--log")
     ap.add_argument("--allow-type", type=int, action="append", default=[])
     ap.add_argument("--baseline", action="store_true")
+    ap.add_argument("--apply", action="store_true")
     a = ap.parse_args(rest)
     root = Path(root_arg).resolve() if root_arg else Path.cwd().resolve()
     if a.lib:
@@ -773,6 +880,8 @@ def main(argv):
         elif a.command == "list":
             for r in read_refs(lib):
                 if a.keyword and a.keyword not in [k.strip() for k in keywords_of(r["keywords"])]:
+                    continue
+                if a.no_pdf and r["files"]:
                     continue
                 first = r["author"].split("\r")[0].split(",")[0]
                 print(f"{r['id']}\t{r['year']}\t{first}\t{r['title']}")
@@ -814,6 +923,21 @@ def main(argv):
                     table.setdefault(int(r["id"]), []).extend(k.strip() for k in r["keywords"].split(";") if k.strip())
             rows = add_keywords(lib, root, table, a.prefixes.split(","), log, a.source, a.baseline)
             print(f"entries changed: {len(rows)}")
+        elif a.command in ("untag", "retag"):
+            if not a.csv:
+                print(f"{a.command} needs --csv", file=sys.stderr)
+                return 2
+            with open(a.csv, encoding="utf-8-sig") as fh:
+                table = list(csv.DictReader(fh))
+            if a.command == "untag":
+                rows = [{"id": r["id"], "remove": k.strip()} for r in table for k in r["keywords"].split(";") if k.strip()]
+            else:
+                rows = [{"id": r["id"], "old": r["old"], "new": r["new"]} for r in table]
+            plan = edit_keywords(lib, root, rows, a.prefixes.split(","), log, a.source, a.apply, a.baseline)
+            for rid, (before, after) in plan.items():
+                print(f"{rid}\t{before.replace(chr(13), '; ')}\t->\t{after.replace(chr(13), '; ')}")
+            print(f"entries {'changed' if a.apply else 'that would change'}: {len(plan)}"
+                  + ("" if a.apply else "; dry run, nothing written: add --apply to write"))
     except LibraryError as e:
         print(f"Refused: {e}", file=sys.stderr)
         return 1

@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import libmeta as lm  # noqa: E402
 from add import get_pdf  # noqa: E402
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 
 def main(argv):
