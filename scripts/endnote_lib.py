@@ -13,13 +13,16 @@ Usage: endnote_lib.py <command> [--lib <library .enl>] [options] [--root <projec
   Without --lib, the library, and the defaults for --log and --prefixes, come from
   <root>/sources/references/library.json: {"library": "<name>.enl", "log": "<folder>", "prefixes": "read:,proj:"}.
   info                        counts (active, in the trash), agreement of the two files, journal modes, lock state,
+                              rows of EndNote's PDF search index whose file is not linked to that entry,
                               backups and their total size
   list [--keyword K] [--no-pdf]  active entries: id, year, first author, title (K: exact keyword; --no-pdf: only
                               entries with no linked file)
   types                       entry type integers in use, with a count and one example title each
   check                       integrity of the tables this helper writes, in both files, and their agreement
-  backup                      copy the .enl file and Data/sdb/ to a timestamped backup folder
-  restore <tag>               restore a backup (the present state is backed up first)
+  backup                      copy the .enl file and Data/sdb/ (without pdb.eni) to a timestamped backup folder,
+                              marked as a baseline
+  restore <tag>               restore a backup (the present state is backed up first, as a baseline); pdb.eni and
+                              Data/PDF are left as they are, and index rows that no longer match are listed
   update --json F             F: {"<id>": {"<column>": value}}
   add --json F [--pdf P]      F: {"<column>": value}; P: a PDF to copy into the library
   attach --json F             F: {"<id>": "<PDF path>"}: copy each PDF into the library and link it to that active entry
@@ -33,8 +36,10 @@ Usage: endnote_lib.py <command> [--lib <library .enl>] [options] [--root <projec
 Inputs:  the library file and its <name>.Data/ folder; the JSON or CSV file of a write command.
 Outputs: a report on standard output; writes change the library, make a backup in
          <library folder>/library-backups/<library name>/<DDMMYY-HHMMSS>/ and, with --log, append to changes.csv.
-Backups: one per write call (a batch is one call). After a write that passes check, dated backups are removed except
-         the KEEP_BACKUPS most recent and the most recent baseline. Other folders in library-backups are never removed.
+Backups: one per write call (a batch is one call), without pdb.eni (the PDF text index, which is not written here)
+         and without the PDFs. After a write that passes check, dated backups are removed except the KEEP_BACKUPS
+         most recent and the KEEP_BASELINES most recent baselines. The backup of a failed write is removed when both
+         files are still identical to it. Other folders in library-backups are never removed.
 Exit:    0 on success; 1 for a refused write, a locked library or a failed check; 2 for an unusable path or input.
 Version: see VERSION; `--version` prints it.
 
@@ -86,8 +91,9 @@ user: entries, DOI links and a keyword search were correct), for the behaviour o
    Updating Term Lists", docs.endnote.com/docs/endnote/2025/v1/windows/en/content/06termlists/
    manually_updating_trmlsts.htm). Update List only adds terms. Recover Library is not the remedy: it makes a
    recovered copy without term lists. Searches use refs and are correct; Update List added the new authors and
-   journals (observed 281126). EndNote's PDF search uses Data/sdb/pdb.eni, which this helper does not write and
-   EndNote did not update on opening: a PDF search found a word in an indexed PDF but not in PDFs attached by
+   journals (observed 281126). EndNote's PDF search uses Data/sdb/pdb.eni, which this helper does not write. EndNote
+   did not update it while a test copy was open (281126), but it differs between backups of another library, so
+   something other than this helper updates it, and when is not known: a PDF search found a word in an indexed PDF but not in PDFs attached by
    EndNote or by this helper and not indexed (observed 281126). Agents read PDF text directly, not this index. (R)
 9. While a library is open in EndNote, a read-only open of its .enl file fails; the lock is per library file. (R)
    sdb.eni stays readable while the library is open (observed 211126), so the check on the .enl file is the one
@@ -96,6 +102,9 @@ user: entries, DOI links and a keyword search were correct), for the behaviour o
 11. A PDF attached to an existing entry is a file_res row at the next file_pos, as fact 7; the entry gets a new stamp
    and record_last_updated. EndNote showed and opened PDFs attached this way and left the rows unchanged (observed
    281126, on a copy of a test library). (F, R)
+12. A restore can leave rows in pdb.eni for entries it removes, and a new entry can reuse such a number. EndNote's
+   PDF search then showed the new entry for the text of the removed one (rows put in a test copy by hand,
+   observed 291126; EndNote did not change the index while open). index_mismatches finds such rows. (F, R)
 """
 import csv
 import hashlib
@@ -109,8 +118,10 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "1.3"
-KEEP_BACKUPS = 5            # dated backups kept after a checked write, besides the most recent baseline
+VERSION = "1.4"
+KEEP_BACKUPS = 1            # most recent dated backups kept after a checked write
+KEEP_BASELINES = 2          # most recent baselines kept as well (they may be the same folders)
+NOT_BACKED_UP = {"pdb.eni"}  # files of Data/sdb/ that are neither backed up nor restored
 BASELINE = "BASELINE"       # marker file in a backup folder: the state at the start of a task
 STAMP = re.compile(r"^(\d{6}-\d{6})(?:-(\d+))?$")
 LIBRARY_JSON = Path("sources") / "references" / "library.json"   # names the project library under the root
@@ -281,6 +292,36 @@ def types(lib):
         c.close()
 
 
+def index_mismatches(lib):
+    """[(entry id, file path)] of the rows of pdb.eni (EndNote's PDF search index, only read here) whose file is not
+    linked to that entry, the trash included; None when the index cannot be read."""
+    index = paths(lib)[1] / "sdb" / "pdb.eni"
+    if not index.is_file():
+        return None
+    linked = {(r["id"], f) for r in read_refs(lib, include_trash=True) for f in r["files"]}
+    try:
+        c = sqlite3.connect(_uri(index, "ro"), uri=True, timeout=1)
+        try:
+            rows = c.execute("select refs_id, subkey from pdf_index order by refs_id, subkey").fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return None
+    return [(i, f) for i, f in rows if (i, f) not in linked]
+
+
+def index_text(lib):
+    """The result of index_mismatches as one line."""
+    bad = index_mismatches(lib)
+    if bad is None:
+        return "not checked (pdb.eni cannot be read)"
+    if not bad:
+        return "none"
+    shown = "; ".join(f"entry {i}: {f}" for i, f in bad[:10]) + (f"; and {len(bad) - 10} more" if len(bad) > 10 else "")
+    return (f"{len(bad)} ({shown}). EndNote's PDF search can show these entry numbers, or entries that reuse them, for "
+            "the text of another PDF. References and PDFs are not affected; no remedy has been tested")
+
+
 def _summary(c, schema):
     return c.execute(f"select count(*), coalesce(max(id), 0), coalesce(sum(trash_state), 0) from {schema}.refs").fetchone()
 
@@ -320,7 +361,8 @@ def backup_root(lib):
 
 def backup(lib, baseline=False):
     """Copy the .enl file and Data/sdb/ to library-backups/<name>/<DDMMYY-HHMMSS>/ and return that folder.
-    baseline: mark it as the state at the start of a task (kept by prune_backups until a newer baseline)."""
+    baseline: mark it as a state to go back to (the start of a task, a backup asked for, the state before a restore):
+    prune_backups keeps the KEEP_BASELINES most recent ones."""
     enl, data, _ = paths(lib)
     stamp = time.strftime("%d%m%y-%H%M%S")
     dest, n = backup_root(lib) / stamp, 1
@@ -330,10 +372,10 @@ def backup(lib, baseline=False):
     (dest / "sdb").mkdir(parents=True)
     shutil.copy2(enl, dest / enl.name)
     for f in (data / "sdb").iterdir():
-        if f.is_file():
+        if f.is_file() and f.name.lower() not in NOT_BACKED_UP:
             shutil.copy2(f, dest / "sdb" / f.name)
     if baseline:
-        (dest / BASELINE).write_text("State of the library at the start of a task.\n", encoding="utf-8")
+        (dest / BASELINE).write_text("A state of the library to go back to.\n", encoding="utf-8")
     return dest
 
 
@@ -349,8 +391,8 @@ def _backup_order(folder):
     return t, int(m.group(2) or 1)
 
 
-def prune_backups(lib, keep=KEEP_BACKUPS):
-    """Remove dated backups of this library except the `keep` most recent and the most recent baseline.
+def prune_backups(lib, keep=KEEP_BACKUPS, baselines_kept=KEEP_BASELINES):
+    """Remove dated backups of this library except the `keep` most recent and the most recent baselines.
     Only folders named by backup() that hold the library's .enl file are touched. Returns the removed names."""
     enl, _, _ = paths(lib)
     b = backup_root(lib)
@@ -360,8 +402,8 @@ def prune_backups(lib, keep=KEEP_BACKUPS):
                    key=_backup_order)
     kept = set(dated[-keep:]) if keep > 0 else set()
     baselines = [p for p in dated if (p / BASELINE).is_file()]
-    if baselines:
-        kept.add(baselines[-1])
+    if baselines_kept > 0:
+        kept.update(baselines[-baselines_kept:])
     removed = [p for p in dated if p not in kept]
     for p in removed:
         shutil.rmtree(p)
@@ -372,7 +414,8 @@ def _copy_back(lib, folder):
     enl, data, _ = paths(lib)
     shutil.copy2(folder / enl.name, enl)
     for f in (folder / "sdb").iterdir():
-        shutil.copy2(f, data / "sdb" / f.name)
+        if f.name.lower() not in NOT_BACKED_UP:          # older backups hold pdb.eni
+            shutil.copy2(f, data / "sdb" / f.name)
 
 
 def _digest(p):
@@ -388,7 +431,7 @@ def restore(lib, root, tag, log_dir=None, source=""):
         raise LibraryError(f"no backup {folder}")
     assert_not_open(enl)
     assert_not_open(sdb)
-    before = backup(lib)
+    before = backup(lib, baseline=True)
     _copy_back(lib, folder)
     _log(log_dir, enl, [{"action": "restore", "id": "", "field": "", "before": before.name, "after": tag}], source)
     return before
@@ -483,6 +526,8 @@ def _write(lib, root, work, log_dir=None, source="", pdf_folders=(), baseline=Fa
         if _digest(enl) != _digest(folder / enl.name) or _digest(sdb) != _digest(folder / "sdb" / sdb.name):
             _copy_back(lib, folder)
             msg += f"; both files restored from {folder}"
+        else:
+            shutil.rmtree(folder, ignore_errors=True)       # identical to both files: nothing to go back to
         gone = [p.name for p in pdf_folders if p.exists()]
         for p in pdf_folders:
             if p.exists():
@@ -501,7 +546,7 @@ def _write(lib, root, work, log_dir=None, source="", pdf_folders=(), baseline=Fa
     removed = prune_backups(lib)
     if removed:
         _log(log_dir, enl, [{"action": "prune", "id": "", "field": "backups", "before": " ".join(removed),
-                             "after": f"kept the {KEEP_BACKUPS} most recent and the latest baseline"}], source)
+                             "after": f"kept: most recent {KEEP_BACKUPS}, most recent baselines {KEEP_BASELINES}"}], source)
     return log
 
 
@@ -809,10 +854,11 @@ def info(lib):
         out["active"] = sum(1 for r in refs if not r["trash_state"])
         out["in_trash"] = sum(1 for r in refs if r["trash_state"])
         out["check"] = check(lib) if out["sdb_lock"] == "readable" else "not run (sdb.eni locked)"
+        out["pdf_index_mismatches"] = index_text(lib)
     b = backup_root(lib)
     folders = [p for p in b.iterdir() if p.is_dir()] if b.is_dir() else []
     out["backups"] = len(folders)
-    out["backup_rule"] = f"after a checked write: the {KEEP_BACKUPS} most recent and the latest baseline are kept"
+    out["backup_rule"] = f"kept after a checked write: most recent {KEEP_BACKUPS}, most recent baselines {KEEP_BASELINES}"
     out["backup_size_mb"] = round(sum(f.stat().st_size for p in folders for f in p.rglob("*") if f.is_file()) / 1e6, 1)
     return out
 
@@ -894,12 +940,13 @@ def main(argv):
             return 0 if r == "ok" else 1
         elif a.command == "backup":
             check_location(lib, root)
-            print(backup(lib))
+            print(backup(lib, baseline=True))
         elif a.command == "restore":
             if not a.tag_name:
                 print("restore needs the backup folder name", file=sys.stderr)
                 return 2
             print(f"restored {a.tag_name}; the state before is in {restore(lib, root, a.tag_name, log, a.source)}")
+            print(f"PDF index mismatches: {index_text(lib)}")
         elif a.command in ("update", "add", "attach"):
             if not a.json:
                 print(f"{a.command} needs --json", file=sys.stderr)

@@ -10,7 +10,7 @@ This skill maintains the project library named in `sources/references/library.js
 ## Finding the library
 
 - Read `sources/references/library.json`: `library` (the `.enl` file in that folder; `<library>` below is `sources/references/<library>`), `log` (the log folder) and `prefixes`. The MCP registration `endnote-project` serves the same library.
-- Run `endnote_lib.py info --lib "<library>"` first. When the library is open in EndNote the helper refuses: ask the user to close it and wait for the reply, then run `info` once more. If it still refuses, stop.
+- Run `endnote_lib.py info --lib "<library>"` first. When the library is open in EndNote the helper refuses: ask the user to close it and wait for the reply, then run `info` once more. If it still refuses, stop. Report any PDF index mismatches it lists; do not edit the index.
 - If the project has no `library.json`, or `info` reports no library at that path, stop, write nothing, and say so. Name the setup: create the library in `sources/references/`, run `project.py init --library` (it writes the block and `library.json`), and register `endnote-project` once at user scope (Agent-docs README, section "A project EndNote library").
 - Entry type numbers come from `endnote_types.json` in the skill folder (measured with `calibrate_types.py` for the EndNote version it names). If the project has an older `<log folder>/entry_types.json`, pass it with `--types`: a number that differs stops the row. Report it; do not choose a number.
 
@@ -42,7 +42,7 @@ All files go in the log folder named in `library.json`, under fixed names. Libra
 - `attached.csv`: every row of an `attach.py` list, with the result or the reason.
 - `<task>/proposals.csv` and `<task>/proposals.json`, `<task>/import_list.csv` and `<task>/unresolved.csv`, `<task>/type_check.csv` and `<task>/ocr/`.
 
-In the reply, report: entries written and fields changed, entries flagged with their reasons, rows not added with their reasons, PDFs kept as pending, any refusal by the helper, and the backups (`endnote_lib.py info` gives the count and size). Tell the user that new authors, journals and keywords appear in EndNote's term lists after Library, Define Term Lists, select the list, Update List, All References ([EndNote help](https://docs.endnote.com/docs/endnote/2025/v1/windows/en/content/06termlists/manually_updating_trmlsts.htm)); Recover Library is not the remedy.
+In the reply, report: entries written and fields changed, entries flagged with their reasons, rows not added with their reasons, PDFs kept as pending, any refusal by the helper, and the backups (`endnote_lib.py info` gives the count and size). Tell the user that new authors, journals and keywords appear in EndNote's term lists after Library, Define Term Lists, select the list, Update List, All References ([EndNote help](https://docs.endnote.com/docs/endnote/2025/v1/windows/en/content/06termlists/manually_updating_trmlsts.htm)); Recover Library is not the remedy. Update List only adds terms: after a keyword is removed, its term stays in the list if it was there, until the user selects it on the Terms tab of the same dialog and clicks Delete Term.
 
 ## Checks
 

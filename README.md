@@ -247,8 +247,9 @@ file) and full (adds the data notes, the output index, the decision log and a `.
 #### A project EndNote library
 
 A project that gathers many papers can keep them in its own EndNote library under `sources/references/`. That library
-is a project source: the agent adds and corrects entries without asking, while every independent library (a personal
-one, for example) stays read only.
+is a project source and its store of PDFs: the agent adds and corrects entries and attaches PDFs without asking, while
+every independent library (a personal one, for example) stays read only. It asks before it sends anything off the
+machine, and before it removes a keyword, except to record a deeper reading depth from the reading records.
 
 1. **EndNote.** Create the library in `sources/references/` and move the project papers into it.
 2. **Terminal.** Run `project.py init --level <level> --library --apply`. It adds the "Project library" block to
@@ -259,8 +260,12 @@ one, for example) stays read only.
    in `library.json` of whichever project the session is in.
 4. Writes go only through `scripts/endnote_lib.py` (`scripts/README.md`). It refuses any library outside
    `sources/references/` and any protected path, refuses while EndNote has the library open, and backs up before each
-   write. The `library-metadata` skill finds verified metadata, adds papers and attaches PDFs through it. The helper
-   does not update EndNote's term lists: after a batch, run Library, Define Term Lists, Update List in EndNote.
+   write (the most recent backup and the two most recent baselines are kept). A backup holds no PDFs and not EndNote's
+   PDF search index, so after a restore read the index mismatches that `restore` lists.
+5. The `library-metadata` skill works through the helper. It finds verified metadata, adds papers by DOI, from a folder
+   of supplied PDFs or from an `.enw` file, downloads open-access PDFs, attaches PDFs and edits keywords.
+6. The helper does not update EndNote's term lists. After a batch, run Library, Define Term Lists, Update List in
+   EndNote. Update List only adds terms: remove an old one with Delete Term on the Terms tab.
 
 ### Commands
 

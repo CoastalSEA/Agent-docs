@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import endnote_fixture as fx  # noqa: E402
@@ -198,13 +199,75 @@ class Writing(Base):
         self.assertEqual(rows(self.enl, "select title from refs where id=1")[0][0], "Heat transport in a model ocean")
 
     def test_backup_holds_both_files_and_restore_brings_them_back(self):
-        folder = el.backup(self.lib)
+        folder = el.backup_root(self.lib) / Path(self.cli("backup", "--lib", str(self.enl)).stdout.strip()).name
         self.assertTrue((folder / self.enl.name).is_file() and (folder / "sdb" / "sdb.eni").is_file())
         el.update_refs(self.lib, self.root, {1: {"title": "Changed"}})
         el.restore(self.lib, self.root, folder.name)
         for p in (self.enl, self.sdb):
             self.assertEqual(rows(p, "select title from refs where id=1")[0][0], "Heat transport in a model ocean")
-        self.assertGreaterEqual(len(list(el.backup_root(self.lib).iterdir())), 3)
+        self.assertEqual(len(list(el.backup_root(self.lib).iterdir())), 3)     # asked for, before update, before restore
+
+    def test_the_state_before_a_restore_survives_the_next_write(self):
+        folder = el.backup(self.lib, baseline=True)
+        el.update_refs(self.lib, self.root, {1: {"title": "Changed"}})
+        before = el.restore(self.lib, self.root, folder.name)
+        el.update_refs(self.lib, self.root, {2: {"title": "Later"}})
+        el.restore(self.lib, self.root, before.name)
+        self.assertEqual(rows(self.enl, "select title from refs where id=1")[0][0], "Changed")
+
+    def test_the_pdf_index_is_neither_backed_up_nor_restored(self):
+        index = self.data / "sdb" / "pdb.eni"
+        folder = el.backup(self.lib, baseline=True)
+        self.assertEqual([f.name for f in (folder / "sdb").iterdir()], ["sdb.eni"])
+        (folder / "sdb" / "pdb.eni").write_bytes(b"old index")          # as in a backup made before version 1.4
+        index.write_bytes(b"new index")
+        el.restore(self.lib, self.root, folder.name)
+        self.assertEqual(index.read_bytes(), b"new index")
+
+    def test_index_rows_left_by_a_restore_are_listed_also_when_the_number_is_reused(self):
+        index = self.data / "sdb" / "pdb.eni"
+        self.assertIsNone(el.index_mismatches(self.lib))                # the empty file of the fixture
+        pdf = Path(self.tmp.name) / "a.pdf"
+        fx.make_pdf(pdf, ["A"])
+        folder = el.backup(self.lib, baseline=True)
+        rid = el.add_reference(self.lib, self.root, {"title": "A"}, pdf)
+        path = el.read_refs(self.lib)[-1]["files"][0]
+        c = sqlite3.connect(index)
+        c.execute("create table pdf_index (refs_id integer, subkey blob)")
+        c.executemany("insert into pdf_index values (?, ?)", [(rid, path), (1, "1111111111/Alpha2001_heat-transport.pdf")])
+        c.commit()
+        c.close()
+        before = el._digest(index)
+        self.assertEqual(el.index_mismatches(self.lib), [])
+        r = self.cli("restore", folder.name, "--lib", str(self.enl))
+        self.assertIn(f"PDF index mismatches: 1 (entry {rid}: {path})", r.stdout)
+        self.assertEqual(el.add_reference(self.lib, self.root, {"title": "B"}, pdf), rid)      # the number is reused
+        self.assertEqual(el.index_mismatches(self.lib), [(rid, path)])
+        self.assertIn("pdf_index_mismatches: 1 (", self.cli("info", "--lib", str(self.enl)).stdout)
+        self.assertEqual(el._digest(index), before)                     # the index is only read
+
+    def test_a_failed_write_leaves_no_backup_and_keeps_the_earlier_baselines(self):
+        first = el.backup(self.lib, baseline=True)
+        second = el.backup(self.lib, baseline=True)
+        c = sqlite3.connect(self.sdb)
+        c.execute("CREATE TRIGGER fail BEFORE UPDATE ON refs WHEN new.title = 'FAIL' BEGIN SELECT RAISE(ABORT, 'x'); END")
+        c.commit()
+        c.close()
+        for _ in range(2):
+            with self.assertRaisesRegex(el.LibraryError, "rolled back"):
+                el.update_refs(self.lib, self.root, {1: {"title": "FAIL"}}, baseline=True)
+        self.assertEqual(sorted(p.name for p in el.backup_root(self.lib).iterdir()), sorted([first.name, second.name]))
+
+    def test_a_failed_write_that_was_restored_keeps_its_backup(self):
+        real, calls = el._digest, []
+
+        def differs_once(p):
+            calls.append(p)
+            return "changed" if len(calls) == 1 else real(p)
+        with mock.patch.object(el, "_digest", differs_once), mock.patch.object(el, "_stamp", side_effect=ValueError("x")):
+            with self.assertRaisesRegex(el.LibraryError, "both files restored"):
+                el.update_refs(self.lib, self.root, {1: {"title": "X"}})
+        self.assertEqual(len(list(el.backup_root(self.lib).iterdir())), 1)
 
 
 class CommandLine(Base):
@@ -424,31 +487,32 @@ class Batches(Base):
         self.assertEqual(rows(self.enl, "select count(*) from refs")[0][0], 4)
         self.assertEqual(sorted(p.name for p in (self.data / "PDF").iterdir()), folders)
 
-    def test_prune_keeps_the_five_most_recent_and_the_latest_baseline(self):
+    def test_prune_keeps_the_most_recent_backup_and_two_baselines(self):
         b = el.backup_root(self.lib)
-        for day in range(1, 8):
+        for day in range(1, 7):
             f = b / f"0{day}0126-100000"
             f.mkdir(parents=True)
             shutil.copy2(self.enl, f / self.enl.name)
-        (b / "010126-100000" / el.BASELINE).write_text("x", encoding="utf-8")
+            if day in (1, 2, 4):
+                (f / el.BASELINE).write_text("x", encoding="utf-8")
         (b / "pre-merge").mkdir()
         shutil.copy2(self.enl, b / "pre-merge" / self.enl.name)
         (b / "080126-100000").mkdir()                       # dated, but holds no library file: not a backup of it
+
+        def names():
+            return {p.name for p in b.iterdir()}
+        others = {"pre-merge", "080126-100000"}
         el.update_refs(self.lib, self.root, {1: {"title": "First"}}, log_dir=self.root / "logs")
-        names = sorted(p.name for p in b.iterdir())
-        self.assertNotIn("020126-100000", names)
-        self.assertNotIn("030126-100000", names)
-        self.assertIn("010126-100000", names)              # the latest baseline
-        self.assertIn("pre-merge", names)
-        self.assertIn("080126-100000", names)
-        self.assertEqual(len([n for n in names if el.STAMP.match(n)]), 7)   # 5 recent, the baseline, the empty one
-        el.update_refs(self.lib, self.root, {1: {"title": "Second"}}, baseline=True)
-        names = sorted(p.name for p in b.iterdir())
-        self.assertNotIn("010126-100000", names)           # an older baseline goes once a newer one exists
-        self.assertNotIn("040126-100000", names)
-        self.assertEqual(len([n for n in names if el.STAMP.match(n) and n != "080126-100000"]), 5)
+        first = (names() - others - {"020126-100000", "040126-100000"})
+        self.assertEqual(len(first), 1)                     # two baselines and the new backup, which is not one
+        self.assertEqual(names(), others | {"020126-100000", "040126-100000"} | first)
         with open(self.root / "logs" / "changes.csv", encoding="utf-8-sig") as fh:
-            self.assertIn("020126-100000 030126-100000", [r["before"] for r in csv.DictReader(fh) if r["action"] == "prune"])
+            self.assertEqual([r["before"] for r in csv.DictReader(fh) if r["action"] == "prune"],
+                             ["010126-100000 030126-100000 050126-100000 060126-100000"])
+        el.update_refs(self.lib, self.root, {1: {"title": "Second"}}, baseline=True)
+        second = names() - others - {"040126-100000"}
+        self.assertEqual((len(second), second & first), (1, set()))      # the newest backup is also a baseline
+        self.assertEqual(names(), others | {"040126-100000"} | second)
         self.assertEqual(el.check(self.lib), "ok")
 
     def test_the_messages_no_longer_advise_recover_library(self):

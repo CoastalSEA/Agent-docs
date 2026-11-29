@@ -11,7 +11,7 @@ Each release is an annotated git tag. A beta has a tag only, with no GitHub rele
 ### Changed
 
 - `add.py`, `attach.py` and `endnote_lib.write_batch` check every row first, then write the whole batch in one transaction with one backup. One bad row refuses the batch.
-- Backups of a project library: after a write that passes `check`, the 5 most recent and the latest baseline are kept (`--baseline` marks the first write of a task), and older dated backups are removed. **The first write after upgrading removes the older dated backups of each project library.** Other folders in `library-backups/` are left alone.
+- Backups of a project library leave out `pdb.eni` (EndNote's PDF search index, most of their size; the helper never writes it), and a restore leaves it alone. `restore` and `info` list the rows of that index whose file is not linked to their entry: after a restore, EndNote's PDF search can show the wrong entry. After a write that passes `check`, the most recent backup and the 2 most recent baselines are kept: the start of a task (`--baseline`), a `backup` command, and the state before a `restore`. Older dated backups are removed. **The first write after upgrading removes the older dated backups of each project library.** Other folders in `library-backups/` are left alone.
 - The term list advice is now EndNote's Update List, with the help page cited; Recover Library made a copy without term lists. The message for a disagreement between the two library files no longer names an EndNote command.
 - **Entry types.** `add.py` gives each record the EndNote type of its record type: reports, theses, books, edited books, datasets and standards; published conference papers as Conference Proceedings and preprints as Electronic Article. Before, it wrote reports, conference papers and preprints as Journal Articles. DataCite "text" records are held back unless the list names a type (new `type` column). The numbers come from `endnote_types.json`, measured by the new `calibrate_types.py` on EndNote 2025.4.1 (build 20759); `--types` is optional. `apply.py` changes the type of an entry only when it is a Journal Article. The series of a standard is not written, because EndNote shows that field as Section Title; the log says so.
 - **`load_enw.py`** loads an EndNote Import (`.enw`) file, also without DOIs. **`check_types.py`** lists Journal Article entries whose DOI record is of another type, and changes nothing.
@@ -24,11 +24,11 @@ Each release is an annotated git tag. A beta has a tag only, with no GitHub rele
 
 ### Script versions
 
-`endnote_lib` 1.3, `add` 1.3, `apply` 1.2, `libmeta` 1.3, `ocr_pdf` 1.1, `attach` 1.1, `import_pdfs` 1.1, `load_enw` 1.0, `check_types` 1.0, `calibrate_types` 1.0, `project` 1.5.
+`endnote_lib` 1.4, `add` 1.3, `apply` 1.2, `libmeta` 1.3, `ocr_pdf` 1.1, `attach` 1.1, `import_pdfs` 1.1, `load_enw` 1.0, `check_types` 1.0, `calibrate_types` 1.0, `project` 1.5.
 
 ### Upgrading
 
-Add `attach` to the `endnote_lib.py` command list in your `machine.md` (see `claude-md/user-files/machine.example.md`), then run `python deploy.py doctor`. For each project library: write `sources/references/library.json` (or run `project.py init --library`), replace the old path line of its "Project library" block with the one in `claude-md/project-library-block.md`, and remove its local-scope `endnote-project` registration; then register `endnote-project` once at user scope (`mcp/endnote/README.md`).
+Add `attach`, `untag` and `retag`, and the `library.json` text, to the `endnote_lib.py` line in your `machine.md` (see `claude-md/user-files/machine.example.md`), then run `python deploy.py doctor`. For each project library: write `sources/references/library.json` (or run `project.py init --library`), replace the old path line of its "Project library" block with the one in `claude-md/project-library-block.md`, and remove its local-scope `endnote-project` registration; then register `endnote-project` once at user scope (`mcp/endnote/README.md`).
 
 ## v1.0.0-beta.2
 
